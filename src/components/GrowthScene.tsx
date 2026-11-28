@@ -259,7 +259,7 @@ function Bars({ sim, geometry }: { sim: ReturnType<typeof createSim>; geometry: 
   );
 }
 
-function Stepper({ sim, geometry, robot }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null }) {
+function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
   const n = useRef(0);
@@ -280,13 +280,16 @@ function Stepper({ sim, geometry, robot }: { sim: ReturnType<typeof createSim>; 
     return () => { Reflect.deleteProperty(window, "__growth"); };
   }, [sim, robot, camera, controls]);
   useFrame((_, d) => {
-    if (ready.current) stepSim(sim, d);
+    // Playback speed runs whole extra steps, so robot pacing and physics stay exact;
+    // the robot's thinking shares the same per-frame budget across them.
+    sim.planBudget = PLAN_BUDGET_MS / speed;
+    if (ready.current) for (let i = 0; i < speed; i++) stepSim(sim, d);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
   }, -1);
   return null;
 }
 
-function World() {
+function World({ speed }: { speed:number }) {
   const floorTex = useConcreteTexture();
   const lingotGeometry = useLingotGeometry();
   const obj = useOptionalRobot();
@@ -330,7 +333,7 @@ function World() {
       <Suspense fallback={null}>
         <Robot sim={sim} obj={obj} />
         <Bars sim={sim} geometry={lingotGeometry} />
-        <Stepper sim={sim} geometry={lingotGeometry} robot={obj} />
+        <Stepper sim={sim} geometry={lingotGeometry} robot={obj} speed={speed} />
       </Suspense>
 
       <OrbitControls
@@ -343,17 +346,36 @@ function World() {
   );
 }
 
-export default function GrowthScene() {
+const SPEEDS = [1, 2, 3, 4] as const;
+
+function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:number) => void }) {
   return (
-    <div id="growth" className="h-full w-full">
+    <div role="radiogroup" aria-label="Playback speed"
+      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-border bg-background/80 p-1 text-xs shadow-sm backdrop-blur">
+      {SPEEDS.map((value) => (
+        <button key={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
+          className={`min-w-10 rounded-full px-3 py-1.5 font-medium tabular-nums transition-colors ${
+            speed === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}>
+          {value}x
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export default function GrowthScene() {
+  const [speed, setSpeed] = useState(1);
+  return (
+    <div id="growth" className="relative h-full w-full">
       <Canvas
         shadows
         dpr={[1, 2]}
         camera={{ position: [3.94, 2.9, 8.36], fov: 42, near: 0.05, far: 60 }}
         gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
       >
-        <World />
+        <World speed={speed} />
       </Canvas>
+      <SpeedControl speed={speed} onChange={setSpeed} />
     </div>
   );
 }
