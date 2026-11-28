@@ -786,7 +786,9 @@ export function restartFromPile(s:Sim) {
  * clock (its moves and its waits); gravity, falls and contacts always run in real time.
  */
 export function stepSim(s:Sim,dtRaw:number,speed=1) {
-  const dt=Math.max(0,Math.min(dtRaw,.05));if(!dt)return;const robotDt=dt*speed;s.t+=dt;s.phaseT+=robotDt;
+  const dt=Math.max(0,Math.min(dtRaw,.05));if(!dt)return;
+  // Fingertip pushes stay at true pace: a faster shove springs back or drags the stack.
+  const robotDt=dt*(s.pushing?1:speed);s.t+=dt;s.phaseT+=robotDt;
   if(s.phase==='settle'){
     if(s.phaseT>2&&(s.physics?.settled()??true)){s.phase='build';s.phaseT=0;}
   }else if(s.phase==='build')stepBuild(s);else if(s.phase==='remove'){
