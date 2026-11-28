@@ -5,7 +5,7 @@ import { asphaltMaps, haussmannFacade, pavementMaps } from "@/lib/procedural-tex
 import { HALL, WALL_T } from "./GalleryRoom";
 
 /** Street layout in metres from the hall's centre. */
-const PAVEMENT = 4, CARRIAGEWAY = 11;
+const PAVEMENT = 6, CARRIAGEWAY = 11;
 const COURT = 9, NEAR_KERB = HALL + WALL_T + PAVEMENT, FAR_KERB = NEAR_KERB + CARRIAGEWAY, FACADE = FAR_KERB + PAVEMENT;
 
 function seeded(seed: number) {
@@ -89,12 +89,12 @@ function useTreeGeometry() {
   return useMemo(() => {
     const rand = seeded(91), blobs: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 9; i++) {
-      const g = new THREE.IcosahedronGeometry(1.3 + rand() * 1.1, 3), p = g.getAttribute("position");
+      const g = new THREE.IcosahedronGeometry(1.2 + rand() * .8, 3), p = g.getAttribute("position");
       for (let k = 0; k < p.count; k++) {
         const v = new THREE.Vector3().fromBufferAttribute(p, k), n = Math.sin(v.x * 3.1 + i) * Math.sin(v.y * 2.7) * Math.sin(v.z * 3.3 + i * 2);
         v.multiplyScalar(1 + n * .18 + (rand() - .5) * .12); p.setXYZ(k, v.x, v.y, v.z);
       }
-      const a = rand() * Math.PI * 2, r = i ? 1.4 + rand() * 1.2 : 0;
+      const a = rand() * Math.PI * 2, r = i ? 1.1 + rand() * .7 : 0;
       g.translate(Math.cos(a) * r, 6.6 + (rand() - .3) * 2, Math.sin(a) * r);
       g.computeVertexNormals();
       blobs.push(g);
