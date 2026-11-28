@@ -103,11 +103,12 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       const groups=!selected?0x00010007:s.carry?0x00020001:0x00020005;
       body.collider(0).setCollisionGroups(groups);
       // The selected bar slides alone while pushed home, and through a careful extraction
-      // until it is let go; at rest it grips like every other bar.
-      const sliding=selected&&(s.pushing||s.carry||s.phase==='remove'&&!s.released);
+      // until it is let go; at rest it grips like every other bar. Tipped off its side, it
+      // keeps its grip on the floor so it rolls over its edge instead of skating away.
+      const sliding=selected&&(s.pushing&&!s.toppling||s.carry||s.phase==='remove'&&!s.released);
       body.collider(0).setFriction(sliding?SLIDE_FRICTION:BAR_FRICTION);
     }
-    const contacts=robotContacts(s.tool,s.toolYaw,s.jaw,s.rig,s.toolTilt);
+    const contacts=robotContacts(s.tool,s.toolYaw,s.jaw,s.rig,s.toolTilt,s.toolRoll);
     if(!robot.length){
       for(const contact of contacts){
         const body=world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(...contact.p).setRotation(contact.q));

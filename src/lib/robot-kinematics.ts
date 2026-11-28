@@ -23,10 +23,10 @@ export function robotJoints(tool:Vec,toolYaw:number,rig:RigProfile=RIG,tilt=0):{
   return {a1:world(rig.yaw),shoulder:world(shoulder),elbow:world(elbow),wrist:world(wrist)};
 }
 /** Arm links plus the two jaw pads. `halfGap` is the live pad half-gap shared with the renderer. */
-export function robotContacts(tool:Vec,toolYaw:number,halfGap=GRIPPER_OPEN_HALF_GAP,rig:RigProfile=RIG,tilt=0):RobotContact[] {
+export function robotContacts(tool:Vec,toolYaw:number,halfGap=GRIPPER_OPEN_HALF_GAP,rig:RigProfile=RIG,tilt=0,roll=0):RobotContact[] {
   const {a1,shoulder,elbow,wrist}=robotJoints(tool,toolYaw,rig,tilt);
   // The housing and fingers run from A5 along the tool axis; the jaws open across it.
-  const {t,j:axis}=toolAxes(toolYaw,tilt),at=(o:Vec,d:number):Vec=>[o[0]+t[0]*d,o[1]+t[1]*d,o[2]+t[2]*d];
+  const {t,j:axis}=toolAxes(toolYaw,tilt,roll),at=(o:Vec,d:number):Vec=>[o[0]+t[0]*d,o[1]+t[1]*d,o[2]+t[2]*d];
   const advance=jawPose(halfGap).advance;
   const housing=at(wrist,WRIST_TO_FINGERS*ROBOT_SCALE);
   const root=at(wrist,(WRIST_TO_FINGERS+advance)*ROBOT_SCALE),tip=at(tool,fingertipDepth(halfGap)*ROBOT_SCALE);

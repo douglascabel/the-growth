@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis} from './growth-sim';
+import {isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
@@ -243,6 +243,49 @@ describe('reach-limited sculpture',()=>{
    advance(s,6.1);
    expect(s.generation).toBe(1);expect(s.phase).toBe('build');expect(resets).toBe(1);
    expect(s.bars.map(b=>({p:b.p,q:b.q}))).toEqual(actual);
+ });
+ it('keeps the gripper off the forearm: A5 inside its clear range through builds and extractions',()=>{
+   // The KR 16 model's hand meets its forearm housing past about -150 deg one way and +105 deg the other.
+   for(const s of [createSim(()=>.4),built()]){
+     let prev:WristPose|undefined,lo=0,hi=-9,jump=0;
+     for(let i=0;i<300*60;i++){
+       stepWithHandPush(s);
+       const ik=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev,s.toolRoll);
+       if(prev)jump=Math.max(jump,Math.abs(ik.forearm-prev.forearm),Math.abs(ik.roll-prev.roll));
+       prev=ik;lo=Math.min(lo,ik.wrist);hi=Math.max(hi,ik.wrist);
+     }
+     expect(lo).toBeGreaterThan(-2.19);expect(hi).toBeLessThan(1.75);
+     // No half-turn flips of A4 or A6 through the wrist singularity.
+     expect(jump).toBeLessThan(.1);
+   }
+ },120000);
+ it('matches the hand to how a fallen bar lies and holds it rigidly',()=>{
+   const s=createSim(()=>.4);s.phase='build';
+   // One bar alone on the floor, tilted 25 degrees about its length and turned 40 degrees.
+   s.bars.forEach((b,i)=>{b.p=[-3+i*.01,.03,-3];});
+   const bar=s.bars[0]!,yaw=.7,lean=.44,cy=Math.cos(yaw/2),sy=Math.sin(yaw/2),cx=Math.cos(lean/2),sx=Math.sin(lean/2);
+   bar.p=[1,.04,.75];bar.q={x:sx*cy,y:sy*cx,z:-sx*sy,w:cx*cy};
+   let checked=false;
+   for(let i=0;i<40*60&&!checked;i++){
+     const was=s.carry;stepSim(s,1/60);
+     if(!was&&s.carry){
+       // The tool comes down the bar's upward face, jaws across its width.
+       const {t,j}=axesOf(s.toolYaw,s.toolTilt,s.toolRoll),{H,W}=barAxes(bar);
+       expect(-(t[0]*H[0]+t[1]*H[1]+t[2]*H[2])).toBeGreaterThan(.98);
+       expect(Math.abs(j[0]*W[0]+j[1]*W[1]+j[2]*W[2])).toBeGreaterThan(.98);
+       const before=structuredClone(bar.q);stepSim(s,1/60);
+       // Held, not snapped level: the bar keeps its tilt until the wrist turns it.
+       expect(Math.abs((before?.x??0)*(bar.q?.x??0)+(before?.y??0)*(bar.q?.y??0)+(before?.z??0)*(bar.q?.z??0)+(before?.w??0)*(bar.q?.w??0))).toBeGreaterThan(.999);
+       checked=true;
+     }
+   }
+   expect(checked).toBe(true);
+ });
+ it('speeds up only the robot: physics always advances in real time',()=>{
+   const s=built();const steps:number[]=[];
+   s.physics={reset:()=>{},step:(_s,dt)=>{steps.push(dt);return false;},settled:()=>true};
+   stepSim(s,1/60,4);
+   expect(steps).toEqual([1/60]);expect(s.phaseT).toBeCloseTo(4/60,9);expect(s.t).toBeCloseTo(1/60,9);
  });
  it('releases a full tower to physics, collapses and recovers the same bars',async()=>{
    const s=built();s.random=()=>.1;expect(s.placed).toBe(MAX_BARS);

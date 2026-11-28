@@ -2,35 +2,17 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { ContactShadows, Environment, Lightformer, OrbitControls, useTexture } from "@react-three/drei";
+import { Environment, OrbitControls, Sky, useTexture } from "@react-three/drei";
+import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { ToneMappingMode } from "postprocessing";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { createDynamics } from "@/lib/growth-physics";
 import { addLingotUVs, lingotHullPoints, normalizeLingot } from "@/lib/lingot-geometry";
 import GalleryRoom from "./GalleryRoom";
+import ParisStreet from "./ParisStreet";
 
-
-function useConcreteTexture() {
-  return useMemo(() => {
-    const c = document.createElement("canvas");
-    c.width = c.height = 512;
-    const g = c.getContext("2d");
-    if (!g) return new THREE.Texture();
-    g.fillStyle = "#a9ada9";
-    g.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 18000; i++) {
-      const v = 140 + Math.random() * 50;
-      g.fillStyle = `rgba(${v},${v - 2},${v - 5},${Math.random() * 0.25})`;
-      g.fillRect(Math.random() * 512, Math.random() * 512, 1 + Math.random() * 3, 1 + Math.random() * 3);
-    }
-    const t = new THREE.CanvasTexture(c);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(18, 18);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }, []);
-}
 
 const PLAN_BUDGET_MS = 4;
 const modelBase = `${import.meta.env.BASE_URL}models/`;
@@ -211,7 +193,7 @@ function Robot({ sim, obj }: { sim: ReturnType<typeof createSim>; obj:THREE.Grou
   useFrame(() => {
     if (!rig) return;
     // Follow the previous wrist branch so the forearm and flange never flip half a turn.
-    const ik = solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt, wristRef.current);
+    const ik = solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt, wristRef.current, sim.toolRoll);
     wristRef.current = { forearm: ik.forearm, wrist: ik.wrist, roll: ik.roll };
     const turn = (name:RobotJointName, axis:THREE.Vector3, angle:number) => {
       rotation.setFromAxisAngle(axis, angle);
@@ -280,17 +262,18 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
     return () => { Reflect.deleteProperty(window, "__growth"); };
   }, [sim, robot, camera, controls]);
   useFrame((_, d) => {
-    // Playback speed runs whole extra steps, so robot pacing and physics stay exact;
-    // the robot's thinking shares the same per-frame budget across them.
-    sim.planBudget = PLAN_BUDGET_MS / speed;
-    if (ready.current) for (let i = 0; i < speed; i++) stepSim(sim, d);
+    // Playback speed runs the robot's clock faster; falling bars keep real-time gravity.
+    if (ready.current) stepSim(sim, d, speed);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
   }, -1);
   return null;
 }
 
+/** Late-morning sun over Paris: it rakes through the street-side windows onto the slab. */
+const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
+const hdriUrl = `${import.meta.env.BASE_URL}hdri/city.exr`;
+
 function World({ speed }: { speed:number }) {
-  const floorTex = useConcreteTexture();
   const lingotGeometry = useLingotGeometry();
   const obj = useOptionalRobot();
   const sim = useMemo(() => {
@@ -302,33 +285,32 @@ function World({ speed }: { speed:number }) {
   const { camera, size } = useThree();
   useEffect(() => {
     if (!(camera instanceof THREE.PerspectiveCamera)) return;
-    camera.fov = size.width < 600 ? 60 : 50;
+    camera.fov = size.width < 600 ? 62 : 50;
     camera.updateProjectionMatrix();
   }, [camera, size.width]);
+  const sun = useMemo(() => {
+    const light = new THREE.DirectionalLight("#fff0da", 3.6);
+    light.position.copy(SUN).multiplyScalar(30);
+    light.castShadow = true;
+    light.shadow.mapSize.set(4096, 4096);
+    Object.assign(light.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 5, far: 70 });
+    light.shadow.bias = -.00015;
+    light.shadow.normalBias = .03;
+    light.shadow.radius = 3;
+    return light;
+  }, []);
   return (
     <>
-      <color attach="background" args={["#e8eae6"]} />
-      <fog attach="fog" args={["#e8eae6", 15, 35]} />
-      <group scale={0.65}><GalleryRoom /></group>
-      <ambientLight intensity={0.5} />
-      <directionalLight
-        position={[3, 7, -4]} intensity={2.2} castShadow
-        shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.02}
-        shadow-camera-left={-4} shadow-camera-right={4} shadow-camera-top={4} shadow-camera-bottom={-4}
-      />
-      <Environment resolution={256}>
-        <Lightformer intensity={2.5} position={[0, 6, 0]} rotation-x={Math.PI / 2} scale={[10, 6, 1]} />
-        <Lightformer intensity={1.2} color="#fff3e0" position={[-6, 2, 2]} rotation-y={Math.PI / 2} scale={[12, 3, 1]} />
-        <Lightformer intensity={0.8} color="#dfe8ff" position={[6, 2, -2]} rotation-y={-Math.PI / 2} scale={[12, 3, 1]} />
-        <Lightformer intensity={0.6} position={[0, 1, 8]} scale={[10, 2, 1]} />
-      </Environment>
-
-      {/* floor */}
-      <mesh rotation-x={-Math.PI / 2} receiveShadow>
-        <planeGeometry args={[40, 40]} />
-        <meshStandardMaterial map={floorTex} roughness={0.42} metalness={0} />
-      </mesh>
-      <ContactShadows position={[0, 0.002, 0]} scale={10} blur={2.5} opacity={0.5} far={2} />
+      <fog attach="fog" args={["#cdd5dc", 45, 260]} />
+      <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} />
+      {/* Image-based light from a real city sky: soft fill and true reflections on gold and steel. */}
+      <Environment files={hdriUrl} environmentIntensity={.8} />
+      <primitive object={sun} />
+      <primitive object={sun.target} />
+      {/* Bounce from the sunlit slab and walls inside the hall. */}
+      <hemisphereLight args={["#eef2f6", "#c9c0b0", .6]} />
+      <GalleryRoom />
+      <ParisStreet />
 
       <Suspense fallback={null}>
         <Robot sim={sim} obj={obj} />
@@ -338,10 +320,18 @@ function World({ speed }: { speed:number }) {
 
       <OrbitControls
         makeDefault
-        target={[0.7, 0.75, 0.3]} enableDamping dampingFactor={0.08}
-        minDistance={0.6} maxDistance={12} maxPolarAngle={Math.PI / 2 - 0.03}
+        target={[0.8, 0.8, 0.25]} enableDamping dampingFactor={0.08}
+        // Stay inside the hall: its walls are 7 m from the centre.
+        minDistance={0.6} maxDistance={5.8} maxPolarAngle={Math.PI / 2 - 0.03}
         autoRotate autoRotateSpeed={0.35}
       />
+      <EffectComposer multisampling={0} enableNormalPass={false}>
+        <N8AO aoRadius={0.6} distanceFalloff={0.8} intensity={2.4} halfRes quality="medium" />
+        <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.35} />
+        <ToneMapping mode={ToneMappingMode.NEUTRAL} />
+        <Vignette offset={0.3} darkness={0.45} />
+        <SMAA />
+      </EffectComposer>
     </>
   );
 }
@@ -370,8 +360,9 @@ export default function GrowthScene() {
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [3.94, 2.9, 8.36], fov: 42, near: 0.05, far: 60 }}
-        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
+        camera={{ position: [4.3, 2.3, 3.9], fov: 50, near: 0.05, far: 600 }}
+        // Tone mapping happens once, in the post-processing chain.
+        gl={{ antialias: false, toneMapping: THREE.NoToneMapping, powerPreference: "high-performance" }}
       >
         <World speed={speed} />
       </Canvas>
