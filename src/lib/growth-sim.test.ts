@@ -1,13 +1,15 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,REMOVE_CYCLE,CYCLE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis} from './growth-sim';
+import {isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
 const advance=(s:ReturnType<typeof createSim>,seconds:number)=>{for(let i=0;i<Math.round(seconds*60);i++)stepSim(s,1/60);};
 /** Without Rapier nothing moves the pushed bar: emulate the fingertip stroke (with some spring-back). */
+/** Upper bound on one extraction: move times follow distances and joint speeds, not a fixed cycle. */
+const EXTRACTION_LIMIT=60;
 const stepWithHandPush=(s:ReturnType<typeof createSim>)=>{const was=s.pushing;stepSim(s,1/60);const b=s.bars[s.active];
-  if(b&&was&&!s.pushing&&s.phaseT/REMOVE_CYCLE<.5&&s.source){const d=barAxis(s.source.yaw),m=s.side*PUSH_STROKE*.7;b.p=[b.p[0]+d[0]*m,b.p[1],b.p[2]+d[2]*m];}};
+  if(b&&was&&!s.pushing&&s.source&&s.source.pushed===undefined){const d=barAxis(s.source.yaw),m=s.side*PUSH_STROKE*.7;b.p=[b.p[0]+d[0]*m,b.p[1],b.p[2]+d[2]*m];}};
 const built=()=>{const s=createSim();s.phase='remove';s.placed=MAX_BARS;s.bars.forEach((b,i)=>{const p=placement(i);b.p=[p.x,(p.layer+.5)*BAR.H,p.z];b.yaw=p.yaw;b.q={x:0,y:Math.sin(p.yaw/2),z:0,w:Math.cos(p.yaw/2)};b.layer=p.layer;b.slot=p.slot;b.inTower=true;b.loose=isLoose(TOWER,p);});return s;};
 describe('reach-limited sculpture',()=>{
  it('uses 155 × 41.45 × 62.14 mm',()=>{expect(BAR).toEqual({L:.155,H:.04145,W:.06214});});
@@ -71,7 +73,7 @@ describe('reach-limited sculpture',()=>{
    const s=built();s.random=()=>.1;advance(s,1.6);const index=s.active;if(index<0)throw new Error('no safe removal was selected');
    const bar=s.bars[index];if(!bar)throw new Error('missing bar');expect(bar.slot).not.toBe(1);
    let tested=false;
-   for(let i=0;i<Math.ceil(REMOVE_CYCLE*60);i++){
+   for(let i=0;i<EXTRACTION_LIMIT*60&&s.active===index;i++){
      stepWithHandPush(s);
      if(s.pushing){
        tested=true;expect(s.carry).toBe(false);expect(s.closed).toBe(true);expect(s.active).toBe(index);
@@ -86,7 +88,7 @@ describe('reach-limited sculpture',()=>{
    const s=built();s.random=()=>.1;advance(s,1.6);
    const index=s.active,bar=s.bars[index];if(index<0||!bar)throw new Error('no safe removal was selected');
    const start=[...bar.p],yaw=bar.yaw;let pushSide=0,pullSide=0,pinched=false;
-   for(let i=0;i<Math.ceil((REMOVE_CYCLE+.2)*60);i++){
+   for(let i=0;i<EXTRACTION_LIMIT*60&&s.active===index;i++){
      stepWithHandPush(s);
      const d=barAxis(yaw),side=(s.tool[0]-start[0]!)*d[0]+(s.tool[2]-start[2]!)*d[2];
      if(s.pushing)pushSide=Math.sign(side);
@@ -109,10 +111,23 @@ describe('reach-limited sculpture',()=>{
    }
    expect(picks.size).toBeGreaterThan(2);
  });
+ it('moves at realistic speeds: no axis faster than the paced limits, no jumps',()=>{
+   const s=createSim(()=>.1);let prev=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt),tool=[...s.tool],v=0,mainAxis=0,wristAxis=0;
+   for(let i=0;i<120*60;i++){
+     stepSim(s,1/60);const ik=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev);
+     v=Math.max(v,Math.hypot(s.tool[0]-tool[0]!,s.tool[1]-tool[1]!,s.tool[2]-tool[2]!)*60);
+     const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))*60*180/Math.PI;
+     mainAxis=Math.max(mainAxis,turn(ik.yaw-prev.yaw),turn(ik.shoulder-prev.shoulder),turn(ik.elbow-prev.elbow));
+     wristAxis=Math.max(wristAxis,turn(ik.forearm-prev.forearm),turn(ik.wrist-prev.wrist),turn(ik.roll-prev.roll));
+     prev=ik;tool=[...s.tool];
+   }
+   expect(s.placed).toBeGreaterThanOrEqual(3);
+   expect(v).toBeLessThan(.75);expect(mainAxis).toBeLessThan(80);expect(wristAxis).toBeLessThan(130);
+ });
  it('drops a released bar with a tumble rather than straight down',()=>{
    const s=built();s.random=()=>.1;advance(s,1.6);const index=s.active,bar=s.bars[index];if(index<0||!bar)throw new Error('no removal');
    let kick:typeof s.releaseKick;
-   for(let i=0;i<Math.ceil((REMOVE_CYCLE+.2)*60)&&!kick;i++){stepWithHandPush(s);kick=s.releaseKick;}
+   for(let i=0;i<EXTRACTION_LIMIT*60&&!kick;i++){stepWithHandPush(s);kick=s.releaseKick;}
    if(!kick)throw new Error('no release');
    expect(kick.index).toBe(index);expect(Math.hypot(...kick.w)).toBeGreaterThan(1);expect(Math.hypot(kick.v[0],kick.v[2])).toBeGreaterThan(.05);
  });
@@ -207,7 +222,8 @@ describe('reach-limited sculpture',()=>{
    expect(s.bars.filter(b=>b.inTower).length).toBeGreaterThanOrEqual(0);
  },60000);
  it('builds level stories from the scatter with every bar pushed home',async()=>{
-   const s=createSim(()=>.1);s.physics=await createDynamics();advance(s,4+CYCLE*12+.5);
+   const s=createSim(()=>.1);s.physics=await createDynamics();
+   for(let i=0;i<400*60&&s.placed<12;i++)stepSim(s,1/60);
    expect(s.placed).toBeGreaterThanOrEqual(12);expect(s.generation).toBe(0);
    for(const b of s.bars.filter(item=>item.inTower&&item!==s.bars[s.active])){
      const p=placement(b.layer*3+b.slot),q=b.q??{x:0,y:0,z:0,w:1};
@@ -231,8 +247,9 @@ describe('reach-limited sculpture',()=>{
  it('releases a full tower to physics, collapses and recovers the same bars',async()=>{
    const s=built();s.random=()=>.1;expect(s.placed).toBe(MAX_BARS);
    s.physics=await createDynamics();const bars=s.bars;let collapsed=false;
-   for(let i=0;i<600*60;i++){stepSim(s,1/60);if(s.phase==='collapse')collapsed=true;if(s.generation>0)break;}
+   // Paced extractions take about half a minute each; give the tower time to come down.
+   for(let i=0;i<2400*60;i++){stepSim(s,1/60);if(s.phase==='collapse')collapsed=true;if(s.generation>0)break;}
    expect(collapsed).toBe(true);expect(s.generation).toBe(1);expect(s.bars).toBe(bars);expect(s.phase).toBe('build');advance(s,.1);expect(s.recoveryHistory.length).toBeGreaterThan(0);
- },900000);
+ },1500000);
 });
 

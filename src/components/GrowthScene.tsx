@@ -2,15 +2,12 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { MeshoptSimplifier } from "three/examples/jsm/libs/meshopt_simplifier.module.js";
-import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ContactShadows, Environment, Lightformer, OrbitControls, useTexture } from "@react-three/drei";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec } from "@/lib/growth-sim";
+import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { createDynamics } from "@/lib/growth-physics";
-import { lingotHullPoints, normalizeLingot } from "@/lib/lingot-geometry";
+import { addLingotUVs, lingotHullPoints, normalizeLingot } from "@/lib/lingot-geometry";
 import GalleryRoom from "./GalleryRoom";
 
 
@@ -38,12 +35,14 @@ function useConcreteTexture() {
 const PLAN_BUDGET_MS = 4;
 const modelBase = `${import.meta.env.BASE_URL}models/`;
 const robotGlbUrl = `${modelBase}kuka-kr16-r2010.glb`;
-const goldBarGlbUrl = `${modelBase}gold-bar.glb`;
+// Baked by scripts/bake-gold-bar.mjs from the detailed gold-bar.glb: a smooth bar plus the
+// stamped "1000g / FINE GOLD / 999.9" and logo as relief and cavity maps.
+const goldBarGlbUrl = `${modelBase}gold-bar/gold-bar-base.glb`;
 const goldTextureUrls = [
-  `${modelBase}gold-bar/material/color.jpg`,
-  `${modelBase}gold-bar/material/normal.jpg`,
-  `${modelBase}gold-bar/material/roughness.jpg`,
-  `${modelBase}gold-bar/material/metalness.jpg`,
+  `${modelBase}gold-bar/material/color-1k.jpg`,
+  `${modelBase}gold-bar/material/roughness-1k.jpg`,
+  `${modelBase}gold-bar/gold-bar-relief.png`,
+  `${modelBase}gold-bar/gold-bar-cavity.png`,
 ] as string[];
 /** KR 16 R2010 pivots plus the lever gripper's moving parts, by their authored node names. */
 const robotJointNames = ["A1", "A2", "A3", "A4", "A5", "A6", "robot contact surface",
@@ -119,22 +118,28 @@ function prepareRobot(scene: THREE.Group) {
 
 function useGoldMaterial() {
   const textures = useTexture(goldTextureUrls) as THREE.Texture[];
-  const [map, normalMap, roughnessMap, metalnessMap] = textures;
-  const colorMap = map!, normal = normalMap!, roughness = roughnessMap!, metalness = metalnessMap!;
+  const [colorMap, roughnessMap, reliefMap, cavityMap] = textures as [THREE.Texture, THREE.Texture, THREE.Texture, THREE.Texture];
   return useMemo(() => {
     colorMap.colorSpace = THREE.SRGBColorSpace;
-    for (const texture of [colorMap, normal, roughness, metalness]) {
+    for (const texture of [colorMap, roughnessMap]) {
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
       texture.anisotropy = 8;
     }
+    // The stamping maps cover the top once, on the second UV set.
+    for (const texture of [reliefMap, cavityMap]) {
+      texture.channel = 1;
+      texture.anisotropy = 16;
+    }
     return new THREE.MeshPhysicalMaterial({
-      // The supplied metal maps provide surface detail; this tint gives the
-      // material its gold alloy colour without an invented procedural texture.
-      color: "#d9a625", map: colorMap, normalMap: normal, roughnessMap: roughness, metalnessMap: metalness,
-      normalScale: new THREE.Vector2(.5, .5), metalness: 1, roughness: .28,
+      // The supplied wear maps give the surface life; the tint is the gold alloy colour.
+      color: "#d9a625", map: colorMap, roughnessMap, metalness: 1, roughness: .3,
+      bumpMap: reliefMap, bumpScale: GOLD_STAMP_DEPTH, aoMap: cavityMap, aoMapIntensity: 1,
       clearcoat: .08, clearcoatRoughness: .22,
     });
-  }, [colorMap, normal, roughness, metalness]);
+  }, [colorMap, roughnessMap, reliefMap, cavityMap]);
 }
+/** Bump strength for the stamped lettering, tuned against the baked 0.3 mm relief span. */
+const GOLD_STAMP_DEPTH = 1.2;
 
 function useOptionalRobot() {
   const [object, setObject] = useState<THREE.Group | null>(null);
@@ -169,67 +174,25 @@ function useLingotGeometry() {
   const [source, setSource] = useState<THREE.BufferGeometry | null>(null);
   useEffect(() => {
     let live = true;
-    const optimize = (geometry: THREE.BufferGeometry) => {
-      void (async () => {
-        let reduced: THREE.BufferGeometry | undefined;
-        try {
-          const positionOnly = new THREE.BufferGeometry()
-            .setAttribute("position", geometry.getAttribute("position").clone());
-          if (geometry.index) positionOnly.setIndex(geometry.index.clone());
-          geometry.dispose();
-          reduced = mergeVertices(positionOnly, 1e-6);
-          positionOnly.dispose();
-          await MeshoptSimplifier.ready;
-          const positions = reduced.getAttribute("position");
-          const vertexData = new Float32Array(positions.count * 3);
-          for (let i = 0; i < positions.count; i++) {
-            vertexData[i * 3] = positions.getX(i);
-            vertexData[i * 3 + 1] = positions.getY(i);
-            vertexData[i * 3 + 2] = positions.getZ(i);
-          }
-          const index = reduced.getIndex();
-          if (index && positions.count > 12_000) {
-            const target = Math.max(3, Math.floor(index.count * 12_000 / positions.count / 3) * 3);
-            const sourceIndices = index.array instanceof Uint32Array ? index.array : Uint32Array.from(index.array);
-            const [simplified] = MeshoptSimplifier.simplify(sourceIndices, vertexData, 3, target, 0.01, ["Prune"]);
-            reduced.setIndex(new THREE.BufferAttribute(simplified, 1));
-          }
-          reduced.computeVertexNormals();
-          reduced.userData["preserveNormals"] = true;
-          if (live) setSource(reduced);
-          else reduced.dispose();
-        } catch (error) {
-          if (reduced) reduced.dispose();
-          else geometry.dispose();
-          console.warn(`Could not optimize the gold-bar mesh from ${goldBarGlbUrl}; using fallback geometry.`, error);
-          if (live) setSource(null);
-        }
-      })();
-    };
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/gltf/`);
-    const loader = new GLTFLoader();
-    loader.setDRACOLoader(dracoLoader);
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    loader.load(goldBarGlbUrl, gltf => {
+    new GLTFLoader().load(goldBarGlbUrl, gltf => {
       gltf.scene.updateMatrixWorld(true);
       let geometry: THREE.BufferGeometry | undefined;
       gltf.scene.traverse(child => {
         if (!geometry && (child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
+          // The baked base is already in the scene frame, stamped top +Y.
           geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
-          // The decimated export is authored Y-up, matching normalizeLingot's inscription-up convention.
         }
       });
-      if (geometry) optimize(geometry);
-      else if (live) setSource(null);
+      if (live) setSource(geometry ?? null);
+      else geometry?.dispose();
     }, undefined, () => {
-      console.error(`Could not load the supplied gold-bar model from ${goldBarGlbUrl}`);
+      console.error(`Could not load the gold-bar model from ${goldBarGlbUrl}`);
       if (live) setSource(null);
     });
-    return () => { live = false; dracoLoader.dispose(); };
+    return () => { live = false; };
   }, []);
-  const geometry = useMemo(() => normalizeLingot(source ?? fallback, source?.userData["preserveNormals"] === true), [source, fallback]);
+  const geometry = useMemo(() => addLingotUVs(normalizeLingot(source ?? fallback)), [source, fallback]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   useEffect(() => () => fallback.dispose(), [fallback]);
   useEffect(() => () => source?.dispose(), [source]);
@@ -244,9 +207,12 @@ function Robot({ sim, obj }: { sim: ReturnType<typeof createSim>; obj:THREE.Grou
     return data;
   }, [obj]);
   const rotation = useMemo(() => new THREE.Quaternion(), []);
+  const wristRef = useRef<WristPose | undefined>(undefined);
   useFrame(() => {
     if (!rig) return;
-    const ik = solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt);
+    // Follow the previous wrist branch so the forearm and flange never flip half a turn.
+    const ik = solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt, wristRef.current);
+    wristRef.current = { forearm: ik.forearm, wrist: ik.wrist, roll: ik.roll };
     const turn = (name:RobotJointName, axis:THREE.Vector3, angle:number) => {
       rotation.setFromAxisAngle(axis, angle);
       rig.joints.get(name)!.quaternion.copy(rig.restQuaternion.get(name)!).multiply(rotation);
@@ -294,6 +260,8 @@ function Bars({ sim, geometry }: { sim: ReturnType<typeof createSim>; geometry: 
 }
 
 function Stepper({ sim, geometry, robot }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null }) {
+  const camera = useThree((state) => state.camera);
+  const controls = useThree((state) => state.controls);
   const n = useRef(0);
   const ready = useRef(false);
   useEffect(() => {
@@ -305,12 +273,12 @@ function Stepper({ sim, geometry, robot }: { sim: ReturnType<typeof createSim>; 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const debug = {
-      state: sim, robot,
+      state: sim, robot, camera, controls,
       sim: (seconds: number) => { for (let i = 0; i < seconds * 60; i++) stepSim(sim, 1 / 60); },
     };
     Object.assign(window, { __growth: debug });
     return () => { Reflect.deleteProperty(window, "__growth"); };
-  }, [sim, robot]);
+  }, [sim, robot, camera, controls]);
   useFrame((_, d) => {
     if (ready.current) stepSim(sim, d);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
@@ -366,6 +334,7 @@ function World() {
       </Suspense>
 
       <OrbitControls
+        makeDefault
         target={[0.7, 0.75, 0.3]} enableDamping dampingFactor={0.08}
         minDistance={0.6} maxDistance={12} maxPolarAngle={Math.PI / 2 - 0.03}
         autoRotate autoRotateSpeed={0.35}

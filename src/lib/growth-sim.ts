@@ -52,8 +52,6 @@ export const TOWER = { x: ROBOT_BASE.x + 1.25, z: ROBOT_BASE.z };
 /** The starting scatter lies beside the tower, inside the KR 16 floor reach. */
 export const PILE = { x: .95, z: .8 };
 export const REST_TOOL:[number,number,number] = [.9, .95, .35];
-export const CYCLE = 8;
-export const REMOVE_CYCLE = 16;
 const REMOVE_SETTLE_TIMEOUT = 8;
 export type Vec = [number, number, number];
 export type Quat = { x:number; y:number; z:number; w:number };
@@ -84,7 +82,7 @@ export type Sim = {
   active:number; moves:number; removalHistory:number[]; rig:RigProfile;
   physics?:Dynamics; random:()=>number; tower:{x:number;z:number}; layers:number;
   /** Hold (fixed when the jaws close): signed pad offset along the bar's +length axis, height and yaw relative to the tool. */
-  generation:number; source?:{p:Vec;yaw:number;q?:Quat;entry:Vec;entryYaw:number;entryTilt:number;along?:number;dy?:number;yawOffset?:number;pushed?:number}; released:boolean;
+  generation:number; source?:{p:Vec;yaw:number;q?:Quat;entry:Vec;entryYaw:number;entryTilt:number;along?:number;dy?:number;yawOffset?:number;pushed?:number;stage?:number;times?:number[];layer?:number;slot?:number}; released:boolean;
   mode:'push'; side:number; pushing:boolean; closed:boolean; recoveryHistory:number[]; blocked:number;
   removalScores?:{index:number;stable:boolean;motion:number}[];
   /** In-progress removal choice and its per-frame time budget in ms (Infinity: decide at once). */
@@ -173,15 +171,65 @@ const nearestAngle=(angle:number,ref:number)=>angle+Math.round((ref-angle)/(2*Ma
 const yawOfQuat=(q:Quat)=>Math.atan2(2*(q.w*q.y+q.x*q.z),1-2*(q.y*q.y+q.z*q.z));
 const yawQuat=(yaw:number):Quat=>({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)});
 /** [time, tool point, tool yaw, carrying, tool tilt] */
-type Key=[number,Vec,number,boolean,number];
-function animate(s:Sim,keys:Key[],k:number) {
-  let j=0;while(j<keys.length-2&&k>(keys[j+1]?.[0]??1))j++;
-  const a=keys[j],b=keys[j+1];if(!a||!b)return;
-  const u=smooth((k-a[0])/(b[0]-a[0]));
-  s.tool=[mix(a[1][0],b[1][0],u),mix(a[1][1],b[1][1],u),mix(a[1][2],b[1][2],u)];s.toolYaw=mix(a[2],b[2],u);s.carry=a[3];s.toolTilt=mix(a[4],b[4],u);
+/**
+ * How fast the arm may move into a key: tool speed (m/s), joint speed (rad/s, for every
+ * axis including the wrist turns) and a minimum time. Long swings take longer than short
+ * hops, as on the real arm, instead of each move getting a fixed slice of the cycle.
+ */
+export type Pace={v:number;w:number;min:number};
+export const TRAVEL:Pace={v:.7,w:1.1,min:.6};
+export const APPROACH:Pace={v:.35,w:.8,min:.4};
+/** The last few centimetres onto or off a bar. */
+export const CAREFUL:Pace={v:.1,w:.5,min:.3};
+export const PUSH:Pace={v:.045,w:.3,min:.7};
+export const PULL:Pace={v:.12,w:.3,min:.8};
+export const DWELL:Pace={v:1,w:1,min:.35};
+/** Height above a grip or set-down where the hand slows to CAREFUL. */
+const NEAR=.05;
+/** Smoothstep peaks at 1.5x its mean speed: plan segment times against the peak. */
+const PEAK=1.5;
+/** A pose the hand moves into at `pace`; the flags hold for the move that starts here. */
+type Key={p:Vec;yaw:number;tilt:number;pace:Pace;carry?:boolean;closed?:boolean;pushing?:boolean};
+const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)));
+export function segmentTime(a:{p:Vec;yaw:number;tilt:number},b:{p:Vec;yaw:number;tilt:number;pace:Pace},rig:RigProfile=RIG):number {
+  // Walk the straight tool path and find each axis's steepest stretch: near the wrist
+  // singularity A4 and A6 can swing far faster mid-move than their end poses suggest.
+  // A smoothstep move runs at 6u(1-u) times its mean rate, so that is what each axis may not exceed.
+  let joints=0,prev=solveIK(a.p,a.yaw,rig,a.tilt);
+  for(let n=1;n<=SAMPLES;n++){
+    const u=n/SAMPLES,mid=(n-.5)/SAMPLES,p:Vec=[mix(a.p[0],b.p[0],u),mix(a.p[1],b.p[1],u),mix(a.p[2],b.p[2],u)];
+    const ik=solveIK(p,mix(a.yaw,b.yaw,u),rig,mix(a.tilt,b.tilt,u),prev),gain=6*mid*(1-mid)*SAMPLES;
+    const step=Math.max(turn(ik.yaw-prev.yaw),Math.abs(ik.shoulder-prev.shoulder),Math.abs(ik.elbow-prev.elbow),
+      Math.abs(ik.forearm-prev.forearm)/WRIST_SPEEDUP,Math.abs(ik.wrist-prev.wrist)/WRIST_SPEEDUP,Math.abs(ik.roll-prev.roll)/WRIST_SPEEDUP);
+    joints=Math.max(joints,step*gain);prev=ik;
+  }
+  const distance=Math.hypot(b.p[0]-a.p[0],b.p[1]-a.p[1],b.p[2]-a.p[2]);
+  return Math.max(b.pace.min,PEAK*distance/b.pace.v,joints/b.pace.w);
+}
+/** Path samples per move for the joint-speed check. */
+const SAMPLES=24;
+/** The wrist axes (A4-A6) may turn this much faster than the main axes. */
+const WRIST_SPEEDUP=1.5;
+/**
+ * Pose the hand at time t (s) along the keys; returns the move under way. Move times are
+ * fixed once per cycle in `times`, so later changes to the keys never make the arm skip.
+ */
+function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;done:boolean} {
+  let start=0;
+  for(let i=0;i<keys.length-1;i++){
+    const a=keys[i]!,b=keys[i+1]!,duration=times[i]??=segmentTime(a,b,s.rig),last=i===keys.length-2;
+    if(t<start+duration||last){
+      const u=smooth((t-start)/duration);
+      s.tool=[mix(a.p[0],b.p[0],u),mix(a.p[1],b.p[1],u),mix(a.p[2],b.p[2],u)];s.toolYaw=mix(a.yaw,b.yaw,u);s.toolTilt=mix(a.tilt,b.tilt,u);
+      s.carry=!!a.carry;s.closed=!!a.closed;s.pushing=!!a.pushing;
+      return {seg:i,u,done:last&&t>=start+duration};
+    }
+    start+=duration;
+  }
+  return {seg:0,u:0,done:true};
 }
 /** Chain tool yaws so each key turns the wrist the short way from the one before. */
-function chainYaws(keys:Key[]):Key[] { for(let i=1;i<keys.length;i++){const a=keys[i-1],b=keys[i];if(a&&b)b[2]=nearestAngle(b[2],a[2]);} return keys; }
+function chainYaws(keys:Key[]):Key[] { for(let i=1;i<keys.length;i++){const a=keys[i-1],b=keys[i];if(a&&b)b.yaw=nearestAngle(b.yaw,a.yaw);} return keys; }
 /** Jaws straddle the bar width, so the bar's length axis is 90 degrees from the tool yaw. */
 const BAR_FROM_TOOL=-Math.PI/2;
 function follow(s:Sim,b:Bar,u:number,offset:number,dy=-BAR.H/2,yawOffset=BAR_FROM_TOOL) {
@@ -195,7 +243,7 @@ function follow(s:Sim,b:Bar,u:number,offset:number,dy=-BAR.H/2,yawOffset=BAR_FRO
     const n=Math.hypot(v.x,v.y,v.z,v.w);b.q={x:v.x/n,y:v.y/n,z:v.z/n,w:v.w/n};
   }else b.q=target;
 }
-function rememberSource(s:Sim,b:Bar) {s.source={p:[...b.p],entry:[...s.tool],entryYaw:s.toolYaw,entryTilt:s.toolTilt,yaw:b.q?yawOfQuat(b.q):b.yaw,...(b.q?{q:{...b.q}}:{})};s.released=false;}
+function rememberSource(s:Sim,b:Bar) {s.source={p:[...b.p],layer:b.layer,slot:b.slot,entry:[...s.tool],entryYaw:s.toolYaw,entryTilt:s.toolTilt,yaw:b.q?yawOfQuat(b.q):b.yaw,...(b.q?{q:{...b.q}}:{})};s.released=false;}
 /** Closed pad centre along the bar's length axis, measured from its centre. */
 function padAlong(s:Sim,b:Bar):number {
   const {t}=toolAxes(s.toolYaw,s.toolTilt),d=barAxis(b.yaw),pad=[s.tool[0]+t[0]*BAR.H/2,0,s.tool[2]+t[2]*BAR.H/2];
@@ -273,7 +321,7 @@ const clampHeight=(v:Vec,rig:RigProfile,y:number):Vec=>[v[0],Math.min(maxToolHei
 /** End-grip carry of s.active from s.source onto placement p, then a short push home. */
 function placeActive(s:Sim,p:Placement,done:()=>void) {
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
-  const k=s.phaseT/CYCLE,pick=pickPoint({...b,p:source.p,yaw:source.yaw,...(source.q?{q:source.q}:{})});
+  const pick=pickPoint({...b,p:source.p,yaw:source.yaw,...(source.q?{q:source.q}:{})});
   const pickYaw=nearestAngle(source.yaw-BAR_FROM_TOOL,source.entryYaw);
   const d0=barAxis(source.yaw),offset=(pick[0]-source.p[0])*d0[0]+(pick[2]-source.p[2])*d0[2];
   const toolY=placementToolY(s,p),pose=settlePoses(p,offset,toolY);
@@ -284,18 +332,38 @@ function placeActive(s:Sim,p:Placement,done:()=>void) {
   // Travel at lift height, then descend vertically: a diagonal path would plough through the scatter.
   const over=clampHeight(pose.set,s.rig,Math.max(lift[1],above[1]));
   // Start at the exact pose left by the preceding move, so the arm never teleports.
-  animate(s,[[0,source.entry,source.entryYaw,false,source.entryTilt],[.1,lift,pickYaw,false,0],[.18,pick,pickYaw,false,0],[.22,pick,pickYaw,true,0],[.32,lift,pickYaw,true,0],
-    [.48,over,placeYaw,true,0],[.55,above,placeYaw,true,0],[.63,pose.set,placeYaw,true,0],[.66,pose.set,placeYaw,false,0],[.7,pose.clear,placeYaw,false,0],
-    [.74,pose.outHigh,pushYaw,false,0],[.78,pose.outLow,pushYaw,false,0],[.88,pose.home,pushYaw,false,0],[.92,pose.outLow,pushYaw,false,0],[1,clampHeight(pose.outLow,s.rig,toolY+.15),pushYaw,false,0]],k);
-  s.closed=k>=.2&&k<.66||k>=.76&&k<.92;
-  if(s.carry){source.along=offset;follow(s,b,smooth((k-.22)/.1),offset);}
-  if(k>=.66)release(s,b,p,pose.centre,pose.barYaw);
-  // The leading fingertip slides the bar home; physics gives the fingers to this bar alone.
-  s.pushing=k>=.78&&k<.88;
-  if(k>=1-1e-8){s.phaseT=0;s.active=-1;s.closed=false;s.pushing=false;delete s.source;done();}
+  const held={carry:true,closed:true};
+  const {seg,u,done:finished}=animate(s,[
+    {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,pace:TRAVEL},
+    {p:lift,yaw:pickYaw,tilt:0,pace:TRAVEL},
+    {p:up(pick,NEAR),yaw:pickYaw,tilt:0,pace:APPROACH},
+    {p:pick,yaw:pickYaw,tilt:0,pace:CAREFUL,closed:true},           // jaws close on the bar end
+    {p:pick,yaw:pickYaw,tilt:0,pace:DWELL,...held},
+    {p:up(pick,NEAR),yaw:pickYaw,tilt:0,pace:CAREFUL,...held},       // SEG_LIFT: straightens a fallen bar
+    {p:lift,yaw:pickYaw,tilt:0,pace:APPROACH,...held},
+    {p:over,yaw:placeYaw,tilt:0,pace:TRAVEL,...held},
+    {p:above,yaw:placeYaw,tilt:0,pace:APPROACH,...held},
+    {p:up(pose.set,NEAR),yaw:placeYaw,tilt:0,pace:APPROACH,...held},
+    {p:pose.set,yaw:placeYaw,tilt:0,pace:CAREFUL,...held},
+    {p:pose.set,yaw:placeYaw,tilt:0,pace:DWELL},                     // SEG_RELEASE: jaws open
+    {p:pose.clear,yaw:placeYaw,tilt:0,pace:APPROACH},
+    {p:pose.outHigh,yaw:pushYaw,tilt:0,pace:APPROACH,closed:true},
+    {p:pose.outLow,yaw:pushYaw,tilt:0,pace:CAREFUL,closed:true,pushing:true},
+    // The leading fingertip slides the bar home; physics gives the fingers to this bar alone.
+    {p:pose.home,yaw:pushYaw,tilt:0,pace:PUSH,closed:true},
+    {p:pose.outLow,yaw:pushYaw,tilt:0,pace:APPROACH},
+    {p:clampHeight(pose.outLow,s.rig,toolY+.15),yaw:pushYaw,tilt:0,pace:APPROACH},
+  ],s.phaseT,source.times??=[]);
+  // The fallen bar levels out over the slow first lift and the climb after it.
+  const SEG_LIFT=5,SEG_RELEASE=11,level=seg>SEG_LIFT+1?1:seg===SEG_LIFT+1?.5+u/2:seg===SEG_LIFT?u/2:0;
+  if(s.carry){source.along=offset;follow(s,b,level,offset);}
+  if(seg>=SEG_RELEASE)release(s,b,p,pose.centre,pose.barYaw);
+  if(finished){s.phaseT=0;s.active=-1;s.closed=false;s.pushing=false;delete s.source;done();}
 }
 /** One-fingertip stroke: long enough that the far end clears the cross layers for the pads. */
 export const PUSH_STROKE=.05;
+/** Indices of the extraction moves that measure the push and let the bar go. */
+const SEG_PUSHED=6,SEG_DROP=14;
 /** The pads need this much of the pushed end beyond its neighbours' recessed ends. */
 const MIN_PROTRUSION=.024;
 /** Pulled bars are let go once their inner end is this far clear of the tower face. */
@@ -327,7 +395,7 @@ function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE) {
   const slotAxis:Vec=b.layer%2?[1,0,0]:[0,0,1],free=freeSide(s,b)||1;
   const out:Vec=dot(perp,slotAxis[0]*free,slotAxis[2]*free)>=0?perp:[-perp[0],0,-perp[2]];
   // The hand crosses from the push side to the pull side over the top of the tower.
-  const roofY=Math.max(...s.bars.filter(x=>x.inTower).map(x=>x.p[1]+BAR.H/2))+.08;
+  const roofY=Math.max(...s.bars.filter(x=>x.inTower&&x!==s.bars[s.active]).map(x=>x.p[1]+BAR.H/2))+.08;
   const poses=removalPoses([...b.p],a,out,pushed),high=(pose:{p:Vec;t:Vec})=>({p:[pose.p[0],roofY,pose.p[2]] as Vec,t:pose.t});
   return {a,roofY,poses,awayHigh:high(poses.away),approachHigh:high(poses.approach),over:clampHeight([b.p[0],roofY+.1,b.p[2]],s.rig,roofY+.1)};
 }
@@ -433,9 +501,10 @@ function stepRemove(s:Sim) {
     else s.nextRemovalCheck=0;
   }
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
-  const k=s.phaseT/REMOVE_CYCLE,frame=(pushed?:number)=>removalFrame(s,{...b,p:source.p,...(source.q?{q:source.q}:{})},s.side,pushed);
+  // Plan from the bar as it stood when chosen: once let go it has no layer or slot.
+  const frame=(pushed?:number)=>removalFrame(s,{...b,p:source.p,layer:source.layer??b.layer,slot:source.slot??b.slot,...(source.q?{q:source.q}:{})},s.side,pushed);
   // Once the finger is back, measure how far the bar really moved: contacts spring back a little.
-  if(k>=.41&&source.pushed===undefined){
+  if((source.stage??0)>=SEG_PUSHED&&source.pushed===undefined){
     const d=frame().a;source.pushed=(b.p[0]-source.p[0])*d[0]+(b.p[2]-source.p[2])*d[2];
     if(source.pushed<MIN_PROTRUSION){
       // Too little sticks out to grip without touching a neighbour: retreat and choose again.
@@ -443,23 +512,37 @@ function stepRemove(s:Sim) {
     }
   }
   const {a,roofY,poses,awayHigh,approachHigh,over}=frame(source.pushed);
-  const H=Math.PI/2,f=(pose:{p:Vec;t:Vec},carry:boolean,time:number):Key=>[time,pose.p,toolYawFacing(pose.t),carry,H];
+  const H=Math.PI/2,f=(pose:{p:Vec;t:Vec},pace:Pace,flags:{carry?:boolean;closed?:boolean;pushing?:boolean}={}):Key=>({p:pose.p,yaw:toolYawFacing(pose.t),tilt:H,pace,...flags});
   const released=poses.pulled.p,retreat:Vec=[released[0],Math.max(roofY,released[1]+.15),released[2]];
   // Over the top the hand points down, its jaws turned half way between the two sides.
   const overYaw=toolYawFacing(a)+Math.PI/2;
-  animate(s,chainYaws([[0,source.entry,source.entryYaw,false,source.entryTilt],f(awayHigh,false,.1),
-    f(poses.away,false,.16),f(poses.contact,false,.21),f(poses.pushed,false,.33),f(poses.contact,false,.37),f(poses.away,false,.41),
-    f(awayHigh,false,.46),[.52,over,overYaw,false,0],f(approachHigh,false,.58),f(poses.approach,false,.63),
-    f(poses.pinch,false,.66),f(poses.pinch,true,.69),f(poses.pulled,true,.8),f(poses.pulled,false,.82),[1,retreat,toolYawFacing(poses.pulled.t),false,H]]),k);
-  s.closed=k>=.15&&k<.41||k>=.67&&k<.82;
-  s.pushing=k>=.19&&k<.37;
+  const closed={closed:true},pushing={closed:true,pushing:true},held={carry:true,closed:true};
+  const {seg,done:finished}=animate(s,chainYaws([
+    {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,pace:TRAVEL},
+    f(awayHigh,TRAVEL,closed),
+    f(poses.away,APPROACH,pushing),          // the closed hand comes level with the bar end
+    f(poses.contact,CAREFUL,pushing),
+    f(poses.pushed,PUSH,pushing),            // one fingertip slides the bar out the far side
+    f(poses.contact,APPROACH,closed),
+    f(poses.away,APPROACH),                  // SEG_PUSHED: measure how far it really moved
+    f(awayHigh,APPROACH),
+    {p:over,yaw:overYaw,tilt:0,pace:TRAVEL},
+    f(approachHigh,TRAVEL),
+    f(poses.approach,APPROACH),
+    f(poses.pinch,CAREFUL,closed),           // jaws close on the protruding end
+    f(poses.pinch,DWELL,held),
+    f(poses.pulled,PULL,held),
+    f(poses.pulled,DWELL),                   // SEG_DROP: let go
+    {p:retreat,yaw:toolYawFacing(poses.pulled.t),tilt:H,pace:APPROACH},
+  ]),s.phaseT,source.times??=[]);
+  source.stage=seg;
   if(s.carry&&source.along===undefined&&Math.abs(padAlong(s,b))>BAR.L/2-GRIPPER_FINGER_HALF_WIDTH){
     // The pushed bar sprang back: the pads would close beside its end, not on it.
     // Leave it in the tower and choose again from the current hand pose.
     s.phaseT=0;s.carry=false;s.closed=false;s.pushing=false;delete s.source;s.active=-1;s.nextRemovalCheck=0;return;
   }
   if(s.carry)follow(s,b,1,grip(s,b),source.dy,source.yawOffset);
-  if(k>=.82&&!s.released){
+  if(seg>=SEG_DROP&&!s.released){
     // Let go: the bar is out of the tower and drops to the floor under gravity. The pads
     // free the held end a moment late, so the far end noses down and it carries a little
     // of the pull; no two drops are alike.
@@ -470,7 +553,7 @@ function stepRemove(s:Sim) {
       // up x free tips the free end down; a little roll about the length adds a twist.
       w:[-free[2]*pitch+d[0]*roll,0,free[0]*pitch+d[2]*roll]};
   }
-  if(k>=1){
+  if(finished){
     s.phaseT=0;s.carry=false;s.closed=false;s.pushing=false;delete s.source;s.active=-1;s.nextRemovalCheck=0;
   }
 }
@@ -566,7 +649,9 @@ export function wristCentre(P:Vec,toolYaw:number,tilt:number,rig:RigProfile=RIG)
  * spherical wrist (A4 forearm roll, A5 bend, A6 flange roll) orients the tool. At rest the
  * forearm and flange point forward (-Z in the solver frame) and the jaws open along +Y.
  */
-export function solveIK(P: [number, number, number], toolYaw: number,rig:RigProfile=RIG,tilt=0) {
+const wrap=(a:number)=>Math.atan2(Math.sin(a),Math.cos(a));
+export type WristPose={forearm:number;wrist:number;roll:number};
+export function solveIK(P: [number, number, number], toolYaw: number,rig:RigProfile=RIG,tilt=0,prev?:WristPose) {
   const {S_F,S_Y,L1,L2,A0,F0,LAT}=rigDimensions(rig);
   const W=wristCentre(P,toolYaw,tilt,rig),{t,j}=toolAxes(toolYaw,tilt);
   const dx = W[0]-rig.yaw[0], dz = W[2]-rig.yaw[2];
@@ -585,13 +670,21 @@ export function solveIK(P: [number, number, number], toolYaw: number,rig:RigProf
   const tl=local(t),jl=local(j);
   // tl = Rf(A4) Rx(A5) f with f = (0,0,-1) and Rf a roll about f: (s5 sin A4, s5 cos A4, -c5).
   const c5=Math.max(-1,Math.min(1,-tl[2])),s5=Math.sqrt(1-c5*c5);
-  // Of the two mirror solutions keep A5 bent the same way (A5 <= 0, A4 = 0 for a downward
-  // tool) so the wrist never flips between poses.
-  const forearm=s5>1e-6?Math.atan2(-tl[0],-tl[1]):0,wrist=-Math.acos(c5);
   // A6 turns the rest jaw axis (0,1,0) onto the wanted one: Rf(A6)(0,1,0) = (sin A6, cos A6, 0).
-  const jw=rx(rz(jl,forearm),-wrist);
-  const roll=Math.atan2(jw[0],jw[1]);
-  return { yaw, shoulder, elbow, forearm, wrist, roll };
+  const solution=(forearm:number,wrist:number):WristPose=>{const jw=rx(rz(jl,forearm),-wrist);return {forearm,wrist,roll:Math.atan2(jw[0],jw[1])};};
+  // Two mirror wrist solutions. Without history keep A5 bent down (A4 = 0 for a downward
+  // tool); with the previous pose, stay on its branch so passing the wrist singularity
+  // (tool along the forearm) never spins A4 and A6 half a turn.
+  const down=solution(s5>1e-6?Math.atan2(-tl[0],-tl[1]):0,-Math.acos(c5));
+  let pick=down;
+  if(prev){
+    const up=solution(down.forearm+Math.PI,-down.wrist);
+    const cost=(w:WristPose)=>Math.abs(wrap(w.forearm-prev.forearm))+Math.abs(w.wrist-prev.wrist)+Math.abs(wrap(w.roll-prev.roll));
+    if(cost(up)<cost(down))pick=up;
+    // Keep the angles continuous with the previous ones rather than wrapped.
+    pick={forearm:prev.forearm+wrap(pick.forearm-prev.forearm),wrist:pick.wrist,roll:prev.roll+wrap(pick.roll-prev.roll)};
+  }
+  return { yaw, shoulder, elbow, ...pick };
 }
 
 /** Reach margins: stay short of full stretch, out of the base column, and inside the A5 range. */
