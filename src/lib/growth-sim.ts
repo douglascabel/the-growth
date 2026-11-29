@@ -924,8 +924,11 @@ export function retireFallenBars(s:Sim):number {
 }
 export function stepSim(s:Sim,dtRaw:number,speed=1) {
   const dt=Math.max(0,Math.min(dtRaw,.05));if(!dt)return;
-  // Fingertip pushes stay at true pace: a faster shove springs back or drags the stack.
-  const robotDt=dt*(s.pushing?1:speed);s.t+=dt;s.phaseT+=robotDt;
+  // Work on the stack runs at true pace whatever the playback speed: fingertip pushes, and in
+  // construction everything from letting a bar go on the tower to backing off after pushing it
+  // home. Faster, the stack gets no real time to settle between bars and slowly walks off its slots.
+  const atTower=s.pushing||s.phase==='build'&&s.active>=0&&s.released;
+  const robotDt=dt*(atTower?1:speed);s.t+=dt;s.phaseT+=robotDt;
   if(s.phase==='settle'){
     if(s.phaseT>2&&(s.physics?.settled()??true)){s.phase='build';s.phaseT=0;}
   }else if(s.phase==='build')stepBuild(s);else if(s.phase==='remove'){
