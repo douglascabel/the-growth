@@ -238,7 +238,9 @@ describe('reach-limited sculpture',()=>{
    advance(s,.1);expect(s.recoveryHistory).toHaveLength(1);
  });
  it('restarts after a deconstruction fall from the gold bars actual positions',()=>{
-   const s=built(),actual=structuredClone(s.bars.map(b=>({p:b.p,q:b.q})));let resets=0;
+   // The tower has come down: every bar lies on the floor, far from its slot.
+   const s=built();s.bars.forEach((b,i)=>{b.p=[TOWER.x+.4+(i%10)*.17,.02,TOWER.z-.8+Math.floor(i/10)*.17];});
+   const actual=structuredClone(s.bars.map(b=>({p:b.p,q:b.q})));let resets=0;
    s.physics={reset:()=>{resets++;},step:()=>true,settled:()=>true};
    advance(s,6.1);
    expect(s.generation).toBe(1);expect(s.phase).toBe('build');expect(resets).toBe(1);
@@ -294,6 +296,15 @@ describe('reach-limited sculpture',()=>{
    s.physics={reset:()=>{},step:(_s,dt)=>{steps.push(dt);return false;},settled:()=>true};
    stepSim(s,1/60,4);
    expect(steps).toEqual([1/60]);expect(s.phaseT).toBeCloseTo(4/60,9);expect(s.t).toBeCloseTo(1/60,9);
+ });
+ it('keeps deconstructing what still stands after a partial fall',()=>{
+   const s=built();
+   // The top ten stories slid off; everything below is still square on its slot.
+   s.bars.forEach(b=>{if(b.layer>=LAYERS-10)b.p=[b.p[0]+.5,.02,b.p[2]+.5];});
+   let fell=false;s.physics={reset:()=>{},step:()=>{if(fell)return false;fell=true;return true;},settled:()=>true};
+   advance(s,6.1);
+   expect(s.generation).toBe(0);expect(s.phase).toBe('remove');
+   expect(s.bars.filter(b=>b.inTower)).toHaveLength((LAYERS-10)*3);
  });
  it('releases a full tower to physics, collapses and recovers the same bars',async()=>{
    const s=built();s.random=()=>.1;expect(s.placed).toBe(MAX_BARS);
