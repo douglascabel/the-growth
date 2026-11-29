@@ -293,11 +293,16 @@ const wrapNear=(angle:number,ref:number)=>ref+wrap(angle-ref);
  * Point-to-point move time: every axis turns at a steady rate from start to end, the slowest
  * axis (wrist axes allowed WRIST_SPEEDUP faster) setting the pace, as on a real controller.
  */
-function ptpTime(a:Joints,b:Joints,pace:Pace):number {
+function ptpTime(a:Joints,b:Joints,pace:Pace,rig:RigProfile):number {
   const main=Math.max(turn(b.yaw-a.yaw),Math.abs(b.shoulder-a.shoulder),Math.abs(b.elbow-a.elbow));
   const wristAxes=Math.max(Math.abs(b.forearm-a.forearm),Math.abs(b.wrist-a.wrist),Math.abs(b.roll-a.roll))/WRIST_SPEEDUP;
-  return Math.max(pace.min,PEAK*Math.max(main,wristAxes)/pace.w);
+  // The tool tip still respects the pace's speed along the curved path it actually takes.
+  let length=0,last=forwardKinematics(a,rig).p;
+  for(let n=1;n<=16;n++){const p=forwardKinematics(lerpJoints(a,b,n/16),rig).p;length+=Math.hypot(p[0]-last[0],p[1]-last[1],p[2]-last[2]);last=p;}
+  return Math.max(pace.min,PEAK*Math.max(main,wristAxes)/pace.w,PEAK*length/pace.v);
 }
+const lerpJoints=(a:Joints,b:Joints,u:number):Joints=>({yaw:mix(a.yaw,b.yaw,u),shoulder:mix(a.shoulder,b.shoulder,u),elbow:mix(a.elbow,b.elbow,u),
+  forearm:mix(a.forearm,b.forearm,u),wrist:mix(a.wrist,b.wrist,u),roll:mix(a.roll,b.roll,u)});
 function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;done:boolean} {
   let start=0;
   const ends=ptpEnds.get(times)??[];ptpEnds.set(times,ends);
@@ -309,15 +314,14 @@ function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;
         // wrist branch and ends on the bent-down one, so no axis ever spins through the singularity.
         const ja=solveIK(a.p,a.yaw,s.rig,a.tilt,s.joints,a.roll??0),free=solveIK(b.p,b.yaw,s.rig,b.tilt,undefined,b.roll??0);
         const jb={...free,yaw:wrapNear(free.yaw,ja.yaw),forearm:wrapNear(free.forearm,ja.forearm),roll:wrapNear(free.roll,ja.roll)};
-        ends[i]={a:ja,b:jb};times[i]=ptpTime(ja,jb,b.pace);
+        ends[i]={a:ja,b:jb};times[i]=ptpTime(ja,jb,b.pace,s.rig);
       }else times[i]=segmentTime(a,b,s.rig);
     }
     const duration=times[i]!;
     if(t<start+duration||last){
       const u=smooth((t-start)/duration),end=ends[i];
       if(end){
-        const q:Joints={yaw:mix(end.a.yaw,end.b.yaw,u),shoulder:mix(end.a.shoulder,end.b.shoulder,u),elbow:mix(end.a.elbow,end.b.elbow,u),
-          forearm:mix(end.a.forearm,end.b.forearm,u),wrist:mix(end.a.wrist,end.b.wrist,u),roll:mix(end.a.roll,end.b.roll,u)};
+        const q=lerpJoints(end.a,end.b,u);
         const f=forwardKinematics(q,s.rig),o=toolAngles(f.t,f.j,s.toolYaw);
         s.tool=f.p;s.toolYaw=o.yaw;s.toolTilt=o.tilt;s.toolRoll=o.roll;s.joints=q;
       }else{
@@ -429,7 +433,25 @@ function stepBuild(s:Sim) {
     if(upside){turnActive(s,g,'W');return;}
   }
   // Construction keeps nominal slots: copying each layer's drift into the next would compound a lean.
-  placeActive(s,placement(s.placed,s.tower),()=>{s.placed++;if(s.placed>=s.layers*3)s.phase='remove';});
+  placeActive(s,clearPlacement(s,placement(s.placed,s.tower)),()=>{s.placed++;if(s.placed>=s.layers*3)s.phase='remove';});
+}
+/** Side gap kept from a neighbour already in the layer. */
+const SIDE_GAP=.002;
+/**
+ * The nominal slot, moved out just enough to clear the neighbours actually in its layer: bars
+ * drift a few millimetres as they are pushed home, and a bar released overlapping one is shoved
+ * off the stack.
+ */
+function clearPlacement(s:Sim,p:Placement):Placement {
+  const axis:Vec=p.layer%2?[1,0,0]:[0,0,1],out=Math.sign(p.slot-1);
+  if(!out)return p;
+  let shift=0;
+  for(const b of s.bars){
+    if(!b.inTower||b.layer!==p.layer||b===s.bars[s.active])continue;
+    const d=(p.x+axis[0]*shift-b.p[0])*axis[0]+(p.z+axis[2]*shift-b.p[2])*axis[2],need=BAR_CONTACT.W+SIDE_GAP;
+    if(Math.sign(d)!==-out&&Math.abs(d)<need)shift+=out*(need-Math.abs(d));
+  }
+  return shift?{...p,x:p.x+axis[0]*shift,z:p.z+axis[2]*shift}:p;
 }
 /** Hand leans tried about the jaw axis, and the least A5 bend allowed at a grip. */
 const LEANS=[0,.15,-.15,.3,-.3,.45,-.45],MIN_BEND=.3;

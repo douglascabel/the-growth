@@ -114,7 +114,7 @@ describe('reach-limited sculpture',()=>{
  it('moves at realistic speeds: no axis faster than the paced limits, no jumps',()=>{
    const s=createSim(()=>.1);let prev=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt),tool=[...s.tool],v=0,mainAxis=0,wristAxis=0;
    for(let i=0;i<120*60;i++){
-     stepSim(s,1/60);const ik=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev);
+     stepSim(s,1/60);const ik=s.joints??solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev);
      v=Math.max(v,Math.hypot(s.tool[0]-tool[0]!,s.tool[1]-tool[1]!,s.tool[2]-tool[2]!)*60);
      const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))*60*180/Math.PI;
      mainAxis=Math.max(mainAxis,turn(ik.yaw-prev.yaw),turn(ik.shoulder-prev.shoulder),turn(ik.elbow-prev.elbow));
@@ -252,7 +252,8 @@ describe('reach-limited sculpture',()=>{
      let prev:WristPose|undefined,lo=0,hi=-9,jump=0;
      for(let i=0;i<300*60;i++){
        stepWithHandPush(s);
-       const ik=solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev,s.toolRoll);
+       // The renderer draws the commanded joints.
+       const ik=s.joints??solveIK(s.tool,s.toolYaw,s.rig,s.toolTilt,prev,s.toolRoll);
        if(prev)jump=Math.max(jump,Math.abs(ik.forearm-prev.forearm),Math.abs(ik.roll-prev.roll));
        prev=ik;lo=Math.min(lo,ik.wrist);hi=Math.max(hi,ik.wrist);
      }
