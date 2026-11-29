@@ -91,8 +91,8 @@ export type Sim = {
     rel?:{p:Vec;q:Quat};pushed?:number;stage?:number;times?:number[];layer?:number;slot?:number;
     /** The pushed bar as it actually came to rest, so the pinch matches its real pose. */
     after?:{p:Vec;yaw:number;L:Vec};
-    /** Floor spot where a side-lying bar is turned over and let go. */
-    drop?:Vec}; released:boolean;
+    /** Floor spot where a bar is turned over and let go, and the hand pose for it. */
+    drop?:Vec;turn?:{tool:Vec;yaw:number;tilt:number;roll:number}}; released:boolean;
   /** Pads close to this half-gap on the held bar (narrower when it is gripped across its height). */
   gripGap?:number;
   /** True while the fingertips tip a bar lying on its side over onto its base. */
@@ -105,6 +105,8 @@ export type Sim = {
   planner?:Generator<void,void,void>; planBudget:number;
   /** Velocity a just-released bar starts falling with; the physics adapter consumes it. */
   releaseKick?:{index:number;v:Vec;w:Vec};
+  /** The arm's six joint angles as last commanded; the renderer draws exactly these. */
+  joints?:Joints;
   /** Current pad half-gap; renderer and physics fingers both follow it. */
   jaw:number; nextRemovalCheck:number;
 };
@@ -236,7 +238,9 @@ const NEAR=.05;
 /** Smoothstep peaks at 1.5x its mean speed: plan segment times against the peak. */
 const PEAK=1.5;
 /** A pose the hand moves into at `pace`; the flags hold for the move that starts here. */
-type Key={p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace;carry?:boolean;closed?:boolean;pushing?:boolean};
+type Key={p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace;carry?:boolean;closed?:boolean;pushing?:boolean;
+  /** The move into this key is point-to-point (joint-interpolated): free space, no straight-line path needed. */
+  ptp?:boolean};
 const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)));
 /** Travel moves that turn A1 more than this swing round the base instead of cutting across it. */
 const SWING=.3;
@@ -282,13 +286,44 @@ const WRIST_SPEEDUP=1.5;
  * Pose the hand at time t (s) along the keys; returns the move under way. Move times are
  * fixed once per cycle in `times`, so later changes to the keys never make the arm skip.
  */
+/** Joint end points of each point-to-point move, fixed when the move starts (keyed by its cycle's times). */
+const ptpEnds=new WeakMap<number[],{a:Joints;b:Joints}[]>();
+const wrapNear=(angle:number,ref:number)=>ref+wrap(angle-ref);
+/**
+ * Point-to-point move time: every axis turns at a steady rate from start to end, the slowest
+ * axis (wrist axes allowed WRIST_SPEEDUP faster) setting the pace, as on a real controller.
+ */
+function ptpTime(a:Joints,b:Joints,pace:Pace):number {
+  const main=Math.max(turn(b.yaw-a.yaw),Math.abs(b.shoulder-a.shoulder),Math.abs(b.elbow-a.elbow));
+  const wristAxes=Math.max(Math.abs(b.forearm-a.forearm),Math.abs(b.wrist-a.wrist),Math.abs(b.roll-a.roll))/WRIST_SPEEDUP;
+  return Math.max(pace.min,PEAK*Math.max(main,wristAxes)/pace.w);
+}
 function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;done:boolean} {
   let start=0;
+  const ends=ptpEnds.get(times)??[];ptpEnds.set(times,ends);
   for(let i=0;i<keys.length-1;i++){
-    const a=keys[i]!,b=keys[i+1]!,duration=times[i]??=segmentTime(a,b,s.rig),last=i===keys.length-2;
+    const a=keys[i]!,b=keys[i+1]!,last=i===keys.length-2;
+    if(times[i]===undefined){
+      if(b.ptp){
+        // Free-space move: interpolate the joints, not the tool. It starts on the arm's actual
+        // wrist branch and ends on the bent-down one, so no axis ever spins through the singularity.
+        const ja=solveIK(a.p,a.yaw,s.rig,a.tilt,s.joints,a.roll??0),free=solveIK(b.p,b.yaw,s.rig,b.tilt,undefined,b.roll??0);
+        const jb={...free,yaw:wrapNear(free.yaw,ja.yaw),forearm:wrapNear(free.forearm,ja.forearm),roll:wrapNear(free.roll,ja.roll)};
+        ends[i]={a:ja,b:jb};times[i]=ptpTime(ja,jb,b.pace);
+      }else times[i]=segmentTime(a,b,s.rig);
+    }
+    const duration=times[i]!;
     if(t<start+duration||last){
-      const u=smooth((t-start)/duration);
-      const q=pathPose(a,b,u);s.tool=q.p;s.toolYaw=q.yaw;s.toolTilt=q.tilt;s.toolRoll=q.roll;
+      const u=smooth((t-start)/duration),end=ends[i];
+      if(end){
+        const q:Joints={yaw:mix(end.a.yaw,end.b.yaw,u),shoulder:mix(end.a.shoulder,end.b.shoulder,u),elbow:mix(end.a.elbow,end.b.elbow,u),
+          forearm:mix(end.a.forearm,end.b.forearm,u),wrist:mix(end.a.wrist,end.b.wrist,u),roll:mix(end.a.roll,end.b.roll,u)};
+        const f=forwardKinematics(q,s.rig),o=toolAngles(f.t,f.j,s.toolYaw);
+        s.tool=f.p;s.toolYaw=o.yaw;s.toolTilt=o.tilt;s.toolRoll=o.roll;s.joints=q;
+      }else{
+        const q=pathPose(a,b,u);s.tool=q.p;s.toolYaw=q.yaw;s.toolTilt=q.tilt;s.toolRoll=q.roll;
+        s.joints=solveIK(q.p,q.yaw,s.rig,q.tilt,s.joints,q.roll);
+      }
       s.carry=!!a.carry;s.closed=!!a.closed;s.pushing=!!a.pushing;
       return {seg:i,u,done:last&&t>=start+duration};
     }
@@ -381,12 +416,17 @@ function stepBuild(s:Sim) {
   }
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
   const g=gripPlan({...b,p:source.p,yaw:source.yaw,...(source.q?{q:source.q}:{})},source.entryYaw,s.rig);
-  if(g?.side){
-    // A bar lying on its side on the floor is tipped over onto its base, as a person would;
-    // one resting on its side on the pile is lifted, turned flat and let go just above the floor.
-    const floor=source.p[1]<BAR.W/2+.012;
-    if(floor&&(b.topples??0)<TOPPLE_TRIES&&canReachPose(g.topple.start,g.topple.yaw,0,s.rig)){toppleActive(s,g.topple);return;}
-    if((b.rights??0)<RIGHT_TRIES){rightActive(s,g);return;}
+  // Every bar goes into the tower stamped face up. A bar on its side on the floor is tipped
+  // towards its base; one on its side on the pile is turned stamp-up in the air and let go just
+  // above the floor; one lying upside down is turned onto its side first, then tipped.
+  if(g&&(b.rights??0)<RIGHT_TRIES){
+    const upside=!g.side&&barAxes({...b,...(source.q?{q:source.q}:{})}).H[1]<0;
+    if(g.side){
+      const floor=source.p[1]<BAR.W/2+.012;
+      if(floor&&(b.topples??0)<TOPPLE_TRIES&&canReachPose(g.topple.start,g.topple.yaw,0,s.rig)){toppleActive(s,g.topple);return;}
+      turnActive(s,g,'H');return;
+    }
+    if(upside){turnActive(s,g,'W');return;}
   }
   // Construction keeps nominal slots: copying each layer's drift into the next would compound a lean.
   placeActive(s,placement(s.placed,s.tower),()=>{s.placed++;if(s.placed>=s.layers*3)s.phase='remove';});
@@ -444,9 +484,9 @@ function seatQuat(rel:Quat,side:boolean):Quat {
 }
 /** Tip-over stroke for a bar on its side: closed fingers along it, pushing its upper half across its height. */
 function toppleStroke(b:Bar,H:Vec):{start:Vec;end:Vec;yaw:number} {
-  const h=Math.hypot(H[0],H[2])||1,n:Vec=[H[0]/h,0,H[2]/h];
-  // Push away from the robot when the bar's face allows, so the fall is in view and clear of the arm.
-  const out=n[0]*(b.p[0]-ROBOT_BASE.x)+n[2]*(b.p[2]-ROBOT_BASE.z)>=0?n:scale(n,-1);
+  const h=Math.hypot(H[0],H[2])||1;
+  // Push towards the bar's base face: it pivots on that edge and lands stamped face up.
+  const out:Vec=[-H[0]/h,0,-H[2]/h];
   const y=b.p[1]+BAR.W/4+fingertipDepth(GRIPPER_CLOSED_HALF_GAP);
   const back=BAR.H/2+GRIPPER_FINGER_RADIUS+.02;
   return {start:[b.p[0]-out[0]*back,y,b.p[2]-out[2]*back],end:[b.p[0]+out[0]*.035,y,b.p[2]+out[2]*.035],yaw:lengthYaw(b)};
@@ -458,7 +498,7 @@ function toppleActive(s:Sim,stroke:{start:Vec;end:Vec;yaw:number}) {
   const yaw=nearestAngle(stroke.yaw,source.entryYaw),high=up(stroke.start,.15),closed={closed:true};
   const {seg,done}=animate(s,chainYaws([
     {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,roll:source.entryRoll,pace:TRAVEL},
-    {p:high,yaw,tilt:0,pace:TRAVEL,...closed},
+    {p:high,yaw,tilt:0,pace:TRAVEL,...closed,ptp:true},
     {p:stroke.start,yaw,tilt:0,pace:APPROACH,closed:true,pushing:true},
     {p:stroke.end,yaw,tilt:0,pace:TOPPLE,closed:true,pushing:true},
     {p:stroke.end,yaw,tilt:0,pace:DWELL,...closed},
@@ -482,12 +522,12 @@ function pickKeys(s:Sim,source:NonNullable<Sim['source']>,g:GripPlan,levelYaw:nu
   const hand={yaw:g.yaw,tilt:g.tilt,roll:g.roll},near=plus(g.tool,scale(g.up,NEAR)),held={carry:true,closed:true};
   return [
     {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,roll:source.entryRoll,pace:TRAVEL},
-    {p:lift,...hand,pace:TRAVEL},
+    {p:lift,...hand,pace:TRAVEL,ptp:true},
     {p:near,...hand,pace:APPROACH},
     {p:g.tool,...hand,pace:CAREFUL,closed:true},                     // jaws close on the bar end
     {p:g.tool,...hand,pace:DWELL,...held},
     {p:near,...hand,pace:CAREFUL,...held},                          // SEG_LIFT: straight off the pile
-    {p:lift,yaw:levelYaw,tilt:0,pace:APPROACH,...held},             // the wrist levels the bar
+    {p:lift,yaw:levelYaw,tilt:0,pace:APPROACH,...held,ptp:true},    // the wrist levels the bar
   ];
 }
 const SEG_LIFT=5;
@@ -508,7 +548,7 @@ function placeActive(s:Sim,p:Placement,done:()=>void) {
   const held={carry:true,closed:true};
   const {seg,u,done:finished}=animate(s,chainYaws([
     ...pickKeys(s,source,g,levelYaw,lift),
-    {p:over,yaw:placeYaw,tilt:0,pace:TRAVEL,...held},
+    {p:over,yaw:placeYaw,tilt:0,pace:TRAVEL,...held,ptp:true},
     {p:above,yaw:placeYaw,tilt:0,pace:APPROACH,...held},
     {p:up(pose.set,NEAR),yaw:placeYaw,tilt:0,pace:APPROACH,...held},
     {p:pose.set,yaw:placeYaw,tilt:0,pace:CAREFUL,...held},
@@ -528,33 +568,59 @@ function placeActive(s:Sim,p:Placement,done:()=>void) {
   if(seg>=SEG_RELEASE)release(s,b,p,pose.centre,pose.barYaw);
   if(finished){finishActive(s);done();}
 }
-/** Centre of the bar this far above the floor when it is let go flat. */
-const RIGHT_DROP=.2;
+/** Release heights tried for a turned bar, lowest first: its centre this far above the floor. */
+const TURN_DROP=[.1,.13,.16,.2,.25];
 /**
- * A bar on its side on top of the pile: grip it across its height, turn it flat in the air
- * (hand horizontal, jaws vertical) over clear floor, and let it drop onto its base.
+ * Lift a bar, turn it in the air and let it go just above clear floor, so it lands on the face
+ * wanted: `H` stamped face up, `W` on its side (an upside-down bar, which is then tipped over).
+ * The hand turns about the bar's length so it stays beside the bar, never under it.
  */
-function rightActive(s:Sim,g:GripPlan) {
+function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
   const {canonical,levelYaw}=carryFrame(g,false);
   const spot=source.drop??dropSpot(s,b);
   if(!spot){b.rights=RIGHT_TRIES;finishActive(s);return;}
   source.drop=spot;
-  // Length along the radius from the robot, so the hand points across it, never along the forearm.
-  const r=Math.hypot(spot[0]-ROBOT_BASE.x,spot[2]-ROBOT_BASE.z)||1,radial:Vec=[(spot[0]-ROBOT_BASE.x)/r,0,(spot[2]-ROBOT_BASE.z)/r];
-  const t:Vec=[-radial[2],0,radial[0]],angles=toolAngles(t,[0,1,0],levelYaw),T=toolQuat(angles.yaw,angles.tilt,angles.roll);
-  const centre:Vec=[spot[0],RIGHT_DROP,spot[2]],tool=minus(centre,qRot(T,canonical.p));
-  const lift=clampHeight(g.tool,s.rig,g.tool[1]+.32),high=up(tool,.25),held={carry:true,closed:true},hand={yaw:angles.yaw,tilt:angles.tilt,roll:angles.roll};
+  const plan=source.turn??turnPlan(s,spot,canonical,levelYaw,target);
+  if(!plan){b.rights=RIGHT_TRIES;finishActive(s);return;}
+  source.turn=plan;
+  const lift=clampHeight(g.tool,s.rig,g.tool[1]+.32),held={carry:true,closed:true},hand={yaw:plan.yaw,tilt:plan.tilt,roll:plan.roll};
   const {seg,u,done}=animate(s,chainYaws([
     ...pickKeys(s,source,g,levelYaw,lift),
-    {p:high,...hand,pace:TRAVEL,...held},
-    {p:tool,...hand,pace:APPROACH,...held},
-    {p:tool,...hand,pace:DWELL},                                    // let go: it drops onto its base
-    {p:up(tool,.2),...hand,pace:APPROACH},
+    {p:up(plan.tool,.25),...hand,pace:TRAVEL,...held,ptp:true},
+    {p:plan.tool,...hand,pace:APPROACH,...held},
+    {p:plan.tool,...hand,pace:DWELL},                               // let go: it drops onto the face wanted
+    {p:up(plan.tool,.2),...hand,pace:APPROACH},
   ]),s.phaseT,source.times??=[]);
   s.gripGap=g.gap;
   if(s.carry)hold(s,b,canonical,seg>SEG_LIFT?1:seg===SEG_LIFT?u:0);
   if(done){b.rights=(b.rights??0)+1;finishActive(s);}
+}
+type TurnPlan={tool:Vec;yaw:number;tilt:number;roll:number};
+/** Hand pose that holds the bar over `spot` with the wanted face down, reachable and clear of the singularity. */
+function turnPlan(s:Sim,spot:Vec,canonical:{p:Vec;q:Quat},refYaw:number,target:'H'|'W'):TurnPlan|undefined {
+  const r=Math.hypot(spot[0]-ROBOT_BASE.x,spot[2]-ROBOT_BASE.z)||1,radial:Vec=[(spot[0]-ROBOT_BASE.x)/r,0,(spot[2]-ROBOT_BASE.z)/r];
+  const lateral:Vec=[-radial[2],0,radial[0]],upv:Vec=[0,1,0];
+  for(const drop of TURN_DROP){
+    let best:TurnPlan|undefined,score=-Infinity;
+    for(const d of [radial,scale(radial,-1),lateral,scale(lateral,-1)])for(const w of target==='W'?[1,-1]:[1]){
+      // Bar axes in the world: length along d; stamped face up (H) or on its side (W up or down).
+      const X=d,Y=target==='H'?upv:cross(scale(upv,w),X),Z=cross(X,Y),barQ=qFromAxes(X,Y,Z);
+      const T=qMul(barQ,qConj(canonical.q)),t=qRot(T,[0,-1,0]),j=qRot(T,[1,0,0]);
+      const a=toolAngles(t,j,refYaw);
+      // The jaws are symmetric but the bar is not: keep the turn that leaves the wanted face down.
+      let T2=toolQuat(a.yaw,a.tilt,a.roll);
+      if(dot(qRot(qMul(T2,canonical.q),[0,1,0]),Y)<.9){a.roll+=Math.PI;T2=toolQuat(a.yaw,a.tilt,a.roll);}
+      const half=target==='H'?BAR.H/2:BAR.W/2,tool=minus([spot[0],drop+half,spot[2]],qRot(T2,canonical.p));
+      if(!canReachPose(tool,a.yaw,a.tilt,s.rig))continue;
+      const bend=Math.abs(solveIK(tool,a.yaw,s.rig,a.tilt,undefined,a.roll).wrist);
+      if(bend<MIN_BEND)continue;
+      const sc=-Math.abs(bend-1.4);
+      if(sc>score){score=sc;best={tool,...a};}
+    }
+    if(best)return best;
+  }
+  return undefined;
 }
 /** Clear, reachable floor near the scatter for turning a bar over: away from every bar and the tower. */
 function dropSpot(s:Sim,b:Bar):Vec|undefined {
@@ -562,7 +628,7 @@ function dropSpot(s:Sim,b:Bar):Vec|undefined {
   for(let r=.85;r<=1.45;r+=.15)for(let a=-1.2;a<=1.2;a+=.1){
     const base=Math.atan2(b.p[2]-ROBOT_BASE.z,b.p[0]-ROBOT_BASE.x)+a,p:Vec=[ROBOT_BASE.x+Math.cos(base)*r,0,ROBOT_BASE.z+Math.sin(base)*r];
     const clear=Math.min(...s.bars.filter(x=>x!==b).map(x=>Math.hypot(x.p[0]-p[0],x.p[2]-p[2])),Math.hypot(p[0]-s.tower.x,p[2]-s.tower.z)-.15);
-    if(clear<.22||!canReach([p[0],RIGHT_DROP+.05,p[2]],s.rig))continue;
+    if(clear<.22||!canReach([p[0],.25,p[2]],s.rig))continue;
     const sc=Math.min(clear,.4)-Math.hypot(p[0]-b.p[0],p[2]-b.p[2])*.3;
     if(sc>score){score=sc;best=p;}
   }
@@ -748,7 +814,7 @@ function stepRemove(s:Sim) {
   const closed={closed:true},pushing={closed:true,pushing:true},held={carry:true,closed:true};
   const {seg,done:finished}=animate(s,chainYaws([
     {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,roll:source.entryRoll,pace:TRAVEL},
-    {p:via,...freePose(via,s.rig),pace:TRAVEL},
+    {p:via,...freePose(via,s.rig),pace:TRAVEL,ptp:true},
     f(awayHigh,TRAVEL,closed),
     f(poses.away,APPROACH,pushing),          // the closed hand comes level with the bar end
     f(poses.contact,CAREFUL,pushing),
@@ -976,6 +1042,21 @@ export function solveIK(P: [number, number, number], toolYaw: number,rig:RigProf
   return { yaw, shoulder, elbow, ...pick };
 }
 
+export type Joints={yaw:number;shoulder:number;elbow:number}&WristPose;
+/**
+ * Forward kinematics, the inverse of `solveIK`: tool point, tool axis and jaw axis for six
+ * joint angles, in the same frame and rest pose.
+ */
+export function forwardKinematics(q:Joints,rig:RigProfile=RIG):{p:Vec;t:Vec;j:Vec} {
+  const shoulder=plus(rig.yaw,ry(minus(rig.shoulder,rig.yaw),q.yaw));
+  const elbow=plus(shoulder,ry(rx(minus(rig.elbow,rig.shoulder),q.shoulder),q.yaw));
+  const wrist=plus(elbow,ry(rx(minus(rig.wrist,rig.elbow),q.shoulder+q.elbow),q.yaw));
+  const pitch=q.shoulder+q.elbow,world=(v:Vec)=>ry(rx(v,pitch),q.yaw);
+  const tl=rz(rx([0,0,-1],q.wrist),-q.forearm),jl=rz(rx([Math.sin(q.roll),Math.cos(q.roll),0],q.wrist),-q.forearm);
+  const t=world(tl),j=world(jl);
+  const p:Vec=[ROBOT_BASE.x+(wrist[0]+t[0]*rig.toolDrop)*ROBOT_SCALE,ROBOT_BASE.y+(wrist[1]+t[1]*rig.toolDrop)*ROBOT_SCALE,ROBOT_BASE.z+(wrist[2]+t[2]*rig.toolDrop)*ROBOT_SCALE];
+  return {p,t,j};
+}
 /** Reach margins: stay short of full stretch, out of the base column, and inside the A5 range. */
 const REACH_MARGIN=.04, MIN_REACH_RADIUS=.7, WRIST_LIMIT=2.18;
 export function canReachPose(p:Vec,toolYaw:number,tilt:number,rig:RigProfile=RIG):boolean {

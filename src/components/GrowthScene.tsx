@@ -229,7 +229,8 @@ function Robot({ sim, obj }: { sim: ReturnType<typeof createSim>; obj:THREE.Grou
   useFrame(() => {
     if (!rig) return;
     // Follow the previous wrist branch so the forearm and flange never flip half a turn.
-    const ik = solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt, wristRef.current, sim.toolRoll);
+    // The sim commands the joints (point-to-point moves interpolate them directly); draw those.
+    const ik = sim.joints ?? solveIK(sim.tool, sim.toolYaw, sim.rig, sim.toolTilt, wristRef.current, sim.toolRoll);
     wristRef.current = { forearm: ik.forearm, wrist: ik.wrist, roll: ik.roll };
     const turn = (name:RobotJointName, axis:THREE.Vector3, angle:number) => {
       rotation.setFromAxisAngle(axis, angle);

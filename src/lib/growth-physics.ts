@@ -50,7 +50,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
         motion=Math.max(motion,displacement);
         // A short push may settle adjacent bars by a few millimetres.  Reject
         // only a meaningful shift or lean, which is the onset of a fall.
-        if(displacement>.06||1-2*(q.x*q.x+q.z*q.z)<.82)stable=false;
+        if(displacement>.06||Math.abs(1-2*(q.x*q.x+q.z*q.z))<.82)stable=false;
       }
     };
     try{
@@ -99,8 +99,17 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       if(kick?.index===i&&body.bodyType()===RAPIER.RigidBodyType.Dynamic){
         body.setLinvel({x:kick.v[0],y:kick.v[1],z:kick.v[2]},true);body.setAngvel({x:kick.w[0],y:kick.w[1],z:kick.w[2]},true);delete s.releaseKick;
       }
+      // A standing tower's bottom bars lie on the slab like gold on cement: they cannot sink into
+      // it. A dynamic stack on a static floor sags into it by ~0.1 mm per story (3 mm for a full
+      // tower) whatever the solver settings, so the bottom layer is fixed while the tower stands,
+      // and freed the moment it is worked on or the tower falls.
+      const anchored=b.inTower&&b.layer===0&&s.active!==i&&(s.phase==='build'||s.phase==='remove');
       if(s.active===i&&s.carry){
         if(body.bodyType()!==RAPIER.RigidBodyType.KinematicPositionBased)body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased,true);
+      }else if(anchored){
+        if(body.bodyType()!==RAPIER.RigidBodyType.Fixed){
+          const p=body.translation();body.setTranslation({x:p.x,y:BAR_CONTACT.H/2,z:p.z},true);body.setBodyType(RAPIER.RigidBodyType.Fixed,true);
+        }
       }else if(body.bodyType()!==RAPIER.RigidBodyType.Dynamic){
         body.setBodyType(RAPIER.RigidBodyType.Dynamic,true);
         body.setTranslation({x:b.p[0],y:b.p[1],z:b.p[2]},true);body.setRotation(b.q??{x:0,y:Math.sin(b.yaw/2),z:0,w:Math.cos(b.yaw/2)},true);
@@ -161,7 +170,8 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       const p=body.translation(),q=body.rotation();b.p=[p.x,p.y,p.z];b.q={...q};
       const v=body.linvel(),a=body.angvel(),speed=Math.hypot(v.x,v.y,v.z);if(speed>.025||Math.hypot(a.x,a.y,a.z)>.1)quiet=false;
       if(speed>FAST_BAR)fast=true;
-      if(b.inTower&&b.layer>1&&(1-2*(q.x*q.x+q.z*q.z)<.85||p.y<(b.layer+.5)*BAR.H*.75))fallen=true;
+      // Flat either way up is standing; only a real lean or drop is a fall.
+      if(b.inTower&&b.layer>1&&(Math.abs(1-2*(q.x*q.x+q.z*q.z))<.85||p.y<(b.layer+.5)*BAR.H*.75))fallen=true;
     }
     quietTime=quiet?quietTime+dt:0;return fallen;
   }};
