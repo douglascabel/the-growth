@@ -5,6 +5,14 @@ const PROBE_ITERATIONS=24;
 const FAST_BAR=.6;
 const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
 import { armClear, armClearMany, robotContacts } from './robot-kinematics';
+/**
+ * Collision groups (membership << 16 | filter). Bars standing in the tower meet only bars and
+ * the floor: the robot moves its arm and any held bar along a scripted path, as if with
+ * infinite force, so letting either touch the stack would squash it into the slab. The one
+ * contact allowed is a fingertip push on the bar being worked.
+ */
+const LOOSE=0x0001,SELECTED=0x0002,ROBOT=0x0004,TOWER=0x0008;
+const group=(member:number,filter:number)=>(member<<16)|filter;
 let ready:Promise<void>|undefined;
 export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
   ready??=RAPIER.init();await ready;
@@ -48,7 +56,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     try{
       moving.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased,true);
       // Probe the selected bar with the same short fingertip push used live.
-      moving.collider(0).setCollisionGroups(0x00020001);moving.collider(0).setFriction(SLIDE_FRICTION);
+      moving.collider(0).setCollisionGroups(group(SELECTED,LOOSE|TOWER));moving.collider(0).setFriction(SLIDE_FRICTION);
       const start=moving.translation(),yaw=bar.yaw;
       const end={x:start.x+Math.cos(yaw)*side*PUSH_STROKE,y:start.y,z:start.z-Math.sin(yaw)*side*PUSH_STROKE};
       for(let n=1;n<=60;n++){
@@ -102,7 +110,9 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       const selected=s.active===i&&!(s.phase==='remove'&&s.released);
       // Carried, it is a kinematic hold that meets bars but not its own fingers; otherwise
       // it also meets the pushing fingertip.
-      const groups=!selected?0x00010007:s.carry?0x00020001:0x00020005;
+      // Held, the bar meets loose bars only; set down or pushed, it rests on and drags the stack.
+      const groups=!selected?(b.inTower?group(TOWER,LOOSE|SELECTED|TOWER):group(LOOSE,LOOSE|SELECTED|ROBOT|TOWER))
+        :s.carry?group(SELECTED,LOOSE):group(SELECTED,LOOSE|ROBOT|TOWER);
       body.collider(0).setCollisionGroups(groups);
       // The selected bar slides alone while pushed home, and through a careful extraction
       // until it is let go; at rest it grips like every other bar. Tipped off its side, it
@@ -114,7 +124,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     if(!robot.length){
       for(const contact of contacts){
         const body=world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(...contact.p).setRotation(contact.q));
-        const groups=contact.name.startsWith('finger-')?0x00040001:0x00040000;
+        const groups=contact.name.startsWith('finger-')?group(ROBOT,LOOSE):group(ROBOT,0);
         world.createCollider(RAPIER.ColliderDesc.capsule(contact.halfHeight,contact.radius).setFriction(.35).setCollisionGroups(groups),body);
         robot.push(body);
       }
@@ -122,7 +132,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     // While pushing, the fingers touch only the pushed bar. Deconstruction otherwise reaches the
     // tower only through the held bar; in construction the arm and fingers meet loose bars.
     robot.forEach((body,index)=>body.collider(0).setCollisionGroups(
-      s.pushing?(index>=4?0x00040002:0x00040000):s.phase==='remove'?0x00040000:0x00040001));
+      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'?group(ROBOT,0):group(ROBOT,LOOSE)));
     const robotStarts=robot.map(body=>({p:body.translation(),q:body.rotation()}));
     // Fixed substeps keep stacking and contact independent of render frame rate. While a bar is
     // falling or tumbling fast, halve them: a heavy bar landing on another at 1/120 s drives it

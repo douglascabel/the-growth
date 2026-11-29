@@ -90,13 +90,15 @@ export type Sim = {
     /** The bar's pose in the tool frame, fixed the moment the jaws close: the hand holds it rigidly. */
     rel?:{p:Vec;q:Quat};pushed?:number;stage?:number;times?:number[];layer?:number;slot?:number;
     /** The pushed bar as it actually came to rest, so the pinch matches its real pose. */
-    after?:{p:Vec;yaw:number};
+    after?:{p:Vec;yaw:number;L:Vec};
     /** Floor spot where a side-lying bar is turned over and let go. */
     drop?:Vec}; released:boolean;
   /** Pads close to this half-gap on the held bar (narrower when it is gripped across its height). */
   gripGap?:number;
   /** True while the fingertips tip a bar lying on its side over onto its base. */
   toppling:boolean;
+  /** The last fall happened during construction, so the tower is started afresh. */
+  fallFromBuild?:boolean;
   mode:'push'; side:number; pushing:boolean; closed:boolean; recoveryHistory:number[]; blocked:number;
   removalScores?:{index:number;stable:boolean;motion:number}[];
   /** In-progress removal choice and its per-frame time budget in ms (Infinity: decide at once). */
@@ -600,15 +602,18 @@ export function removalPoses(c:Vec,a:Vec,out:Vec,pushed=PUSH_STROKE,after?:{c:Ve
   // The pads close on the end that now protrudes, between the cross layers above and below
   // and clear of the neighbours' recessed ends; the tool point sits half a bar behind them.
   // Once the pushed bar has come to rest, the pinch follows its real centre and heading.
-  const c2=after?.c??c,a2=after?.a??a,back:Vec=[-a2[0],0,-a2[2]],shift=after?0:pushed;
+  // Its length axis may droop a little where it sticks out: grip and pull along it, so the
+  // inner end slides straight out instead of scraping down on the bar beneath.
+  const c2=after?.c??c,a2=after?.a??a,h=Math.hypot(a2[0],a2[2])||1,back:Vec=[-a2[0]/h,0,-a2[2]/h],shift=after?0:pushed;
   const pad=shift+BAR.L/2-(TIP-BAR.H/2)-.002,grip=pad+BAR.H/2;
+  const along3=(d:number):Vec=>after?plus(c2,scale(a2,d)):along(c2,a2,d);
   return {
     away:{p:side(along(c,a,contactAlong-.08)),t:a},contact:{p:side(along(c,a,contactAlong)),t:a},pushed:{p:side(along(c,a,contactAlong+PUSH_STROKE)),t:a},
-    approach:{p:along(c2,a2,grip+.06),t:back},pinch:{p:along(c2,a2,grip),t:back},
-    pulled:{p:along(c2,a2,grip+TOWER_HALF+PULL_CLEAR+BAR.L/2-pushed),t:back},
+    approach:{p:along3(grip+.06),t:back},pinch:{p:along3(grip),t:back},
+    pulled:{p:along3(grip+TOWER_HALF+PULL_CLEAR+BAR.L/2-pushed),t:back},
   };
 }
-function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;yaw:number}) {
+function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;yaw:number;L:Vec}) {
   const yaw=lengthYaw(b),a=barAxis(yaw).map(v=>v*side) as Vec,perp:Vec=[-a[2],0,a[0]];
   const dot=(v:Vec,x:number,z:number)=>v[0]*x+v[2]*z;
   // Slots run along +X on odd layers and +Z on even ones; point `out` at the free lane.
@@ -617,7 +622,7 @@ function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;ya
   // The hand crosses from the push side to the pull side over the top of the tower.
   const roofY=Math.max(...s.bars.filter(x=>x.inTower&&x!==s.bars[s.active]).map(x=>x.p[1]+BAR.H/2))+.08;
   let after:{c:Vec;a:Vec}|undefined;
-  if(rest){const d=barAxis(rest.yaw),k=d[0]*a[0]+d[2]*a[2]>=0?1:-1;after={c:[...rest.p],a:scale(d,k)};}
+  if(rest){const d=rest.L,k=d[0]*a[0]+d[2]*a[2]>=0?1:-1;after={c:[...rest.p],a:scale(d,k)};}
   const poses=removalPoses([...b.p],a,out,pushed,after),high=(pose:{p:Vec;t:Vec})=>({p:[pose.p[0],roofY,pose.p[2]] as Vec,t:pose.t});
   return {a,roofY,poses,awayHigh:high(poses.away),approachHigh:high(poses.approach),over:clampHeight([b.p[0],roofY+.1,b.p[2]],s.rig,roofY+.1)};
 }
@@ -728,7 +733,7 @@ function stepRemove(s:Sim) {
   // Once the finger is back, measure how far the bar really moved: contacts spring back a little.
   if((source.stage??0)>=SEG_PUSHED&&source.pushed===undefined){
     const d=frame().a;source.pushed=(b.p[0]-source.p[0])*d[0]+(b.p[2]-source.p[2])*d[2];
-    source.after={p:[...b.p],yaw:lengthYaw(b)};
+    source.after={p:[...b.p],yaw:lengthYaw(b),L:barAxes(b).L};
     if(source.pushed<MIN_PROTRUSION){
       // Too little sticks out to grip without touching a neighbour: retreat and choose again.
       s.phaseT=0;s.carry=false;s.closed=false;s.pushing=false;delete s.source;s.active=-1;s.nextRemovalCheck=0;return;
@@ -806,6 +811,29 @@ export function restartFromPile(s:Sim) {
  * Advance the scene by `dtRaw` seconds of real time. `speed` speeds up only the robot's own
  * clock (its moves and its waits); gravity, falls and contacts always run in real time.
  */
+/** The deconstruction continues while at least this many bars still stand in the tower. */
+export const MIN_STANDING=9;
+/**
+ * After a fall, keep in the tower only bars still square on their slot and carried by the
+ * layers below; every other bar becomes part of the pile. Returns how many still stand.
+ */
+export function retireFallenBars(s:Sim):number {
+  const lift=BAR.H*.99+.0008,keep=new Set<Bar>();
+  for(let layer=0;layer<s.layers;layer++){
+    let any=false;
+    for(const b of s.bars){
+      if(!b.inTower||b.layer!==layer)continue;
+      const p=placement(layer*3+b.slot,s.tower),{H,L}=barAxes(b),d=barAxis(p.yaw);
+      const square=Math.hypot(b.p[0]-p.x,b.p[2]-p.z)<.035&&Math.abs(b.p[1]-(layer*lift+BAR.H/2))<.025
+        &&Math.abs(H[1])>.97&&Math.abs(L[0]*d[0]+L[2]*d[2])>.97;
+      const carried=layer===0||[...keep].some(x=>x.layer===layer-1);
+      if(square&&carried){keep.add(b);any=true;}
+    }
+    if(!any)break;
+  }
+  for(const b of s.bars)if(b.inTower&&!keep.has(b)){b.inTower=false;b.layer=-1;b.slot=-1;}
+  return keep.size;
+}
 export function stepSim(s:Sim,dtRaw:number,speed=1) {
   const dt=Math.max(0,Math.min(dtRaw,.05));if(!dt)return;
   // Fingertip pushes stay at true pace: a faster shove springs back or drags the stack.
@@ -820,8 +848,13 @@ export function stepSim(s:Sim,dtRaw:number,speed=1) {
   const target=s.carry?s.gripGap??GRIPPER_CLOSED_HALF_GAP:s.closed?GRIPPER_CLOSED_HALF_GAP:GRIPPER_OPEN_HALF_GAP,travel=GRIPPER_JAW_SPEED*robotDt;
   s.jaw=Math.abs(target-s.jaw)<=travel?target:s.jaw+Math.sign(target-s.jaw)*travel;
   const fallen=s.physics?.step(s,dt);
-  if(fallen&&(s.phase==='remove'||s.phase==='build')&&s.placed>=6){s.phase='collapse';s.phaseT=0;s.carry=false;s.closed=false;s.active=-1;delete s.source;delete s.planner;s.pushing=false;s.blocked=0;s.nextRemovalCheck=0;}
-  if(s.phase==='collapse'&&s.phaseT>4&&(s.physics?.settled()??true)){s.phase='rest';s.phaseT=0;}
+  if(fallen&&(s.phase==='remove'||s.phase==='build')&&s.placed>=6){if(s.phase==='build')s.fallFromBuild=true;s.phase='collapse';s.phaseT=0;s.carry=false;s.closed=false;s.active=-1;delete s.source;delete s.planner;s.pushing=false;s.blocked=0;s.nextRemovalCheck=0;}
+  if(s.phase==='collapse'&&s.phaseT>4&&(s.physics?.settled()??true)){
+    // A partial fall is part of the game: whatever still stands in place stays the tower, and
+    // the Jenga carries on until next to nothing is left. Only then is a new tower started.
+    const standing=s.fallFromBuild?0:retireFallenBars(s);
+    s.phaseT=0;s.phase=standing>=MIN_STANDING?'remove':'rest';delete s.fallFromBuild;
+  }
   else if(s.phase==='rest'&&s.phaseT>2)restartFromPile(s);
 }
 /** Convert the GLB's live Y-up pivots into the solver's -Z-forward frame through ROBOT_MODEL_YAW. */

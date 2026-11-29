@@ -2,7 +2,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { Environment, OrbitControls, Sky, useTexture } from "@react-three/drei";
+import { Environment, OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { ToneMappingMode } from "postprocessing";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -309,7 +309,26 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
 const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
 const hdriUrl = `${import.meta.env.BASE_URL}hdri/city.exr`;
 
-function World({ speed }: { speed:number }) {
+/**
+ * Render quality tier. Chrome and Edge on a desktop start high; Safari, whose WebGL runs
+ * through Metal translation, and phones or low-core machines start at medium. A frame-rate
+ * monitor steps down (pixel ratio, shadow resolution, then ambient occlusion and SMAA) if
+ * the scene cannot hold its frame rate, and back up when it can.
+ */
+type Quality = 0 | 1 | 2;
+const QUALITY = {
+  dpr: [[1, 1], [1, 1.5], [1, 2]] as [number, number][],
+  shadow: [1024, 2048, 4096],
+};
+function initialQuality(): Quality {
+  if (typeof navigator === "undefined") return 1;
+  const ua = navigator.userAgent, safari = /Safari\//.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+  const mobile = /iPhone|iPad|Android|Mobile/.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+  if (mobile) return 0;
+  return safari || (navigator.hardwareConcurrency ?? 8) <= 4 ? 1 : 2;
+}
+
+function World({ speed, quality }: { speed:number; quality:Quality }) {
   const lingotGeometry = useLingotGeometry();
   const obj = useOptionalRobot();
   const sim = useMemo(() => {
@@ -335,6 +354,14 @@ function World({ speed }: { speed:number }) {
     light.shadow.radius = 3;
     return light;
   }, []);
+  useEffect(() => {
+    // A new map size needs the shadow render target rebuilt.
+    const size = QUALITY.shadow[quality]!;
+    if (sun.shadow.mapSize.x === size) return;
+    sun.shadow.mapSize.set(size, size);
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+  }, [sun, quality]);
   return (
     <>
       <fog attach="fog" args={["#cdd5dc", 45, 260]} />
@@ -361,13 +388,21 @@ function World({ speed }: { speed:number }) {
         minDistance={0.6} maxDistance={5.8} maxPolarAngle={Math.PI / 2 - 0.03}
         autoRotate autoRotateSpeed={0.35}
       />
-      <EffectComposer multisampling={0} enableNormalPass={false}>
-        <N8AO aoRadius={0.6} distanceFalloff={0.8} intensity={2.4} halfRes quality="medium" />
-        <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.35} />
-        <ToneMapping mode={ToneMappingMode.NEUTRAL} />
-        <Vignette offset={0.3} darkness={0.45} />
-        <SMAA />
-      </EffectComposer>
+      {quality > 0 ? (
+        <EffectComposer key="full" multisampling={0} enableNormalPass={false}>
+          <N8AO aoRadius={0.6} distanceFalloff={0.8} intensity={2.4} halfRes quality={quality > 1 ? "medium" : "low"} />
+          <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.35} />
+          <ToneMapping mode={ToneMappingMode.NEUTRAL} />
+          <Vignette offset={0.3} darkness={0.45} />
+          <SMAA />
+        </EffectComposer>
+      ) : (
+        // Lightest chain: tone mapping and a touch of bloom only.
+        <EffectComposer key="lite" multisampling={0} enableNormalPass={false}>
+          <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.3} />
+          <ToneMapping mode={ToneMappingMode.NEUTRAL} />
+        </EffectComposer>
+      )}
     </>
   );
 }
@@ -391,16 +426,22 @@ function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:numbe
 
 export default function GrowthScene() {
   const [speed, setSpeed] = useState(1);
+  const [quality, setQuality] = useState<Quality>(initialQuality);
   return (
     <div id="growth" className="relative h-full w-full">
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={QUALITY.dpr[quality] ?? 1}
         camera={{ position: [4.3, 2.3, 3.9], fov: 50, near: 0.05, far: 600 }}
         // Tone mapping happens once, in the post-processing chain.
-        gl={{ antialias: false, toneMapping: THREE.NoToneMapping, powerPreference: "high-performance" }}
+        gl={{ antialias: false, toneMapping: THREE.NoToneMapping, powerPreference: "high-performance", stencil: false }}
       >
-        <World speed={speed} />
+        <PerformanceMonitor
+          bounds={() => [40, 58]} flipflops={4}
+          onDecline={() => setQuality(q => Math.max(0, q - 1) as Quality)}
+          onIncline={() => setQuality(q => Math.min(2, q + 1) as Quality)}
+        />
+        <World speed={speed} quality={quality} />
       </Canvas>
       <SpeedControl speed={speed} onChange={setSpeed} />
     </div>

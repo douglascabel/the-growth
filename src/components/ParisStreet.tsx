@@ -84,48 +84,104 @@ function Terrace({ length, seed }: { length: number; seed: number }) {
   return <group>{lots.map(l => <group key={l.seed} position={[l.x, 0, 0]}><Building width={l.width - .05} floors={l.floors} seed={l.seed} /></group>)}</group>;
 }
 
-/** London plane canopy: lumpy clusters of foliage on a mottled trunk, merged for instancing. */
+/** Lobed plane-tree leaves scattered on a transparent card, for alpha-tested foliage. */
+function leafTexture() {
+  const rand = seeded(5), c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const g = c.getContext("2d")!;
+  for (let i = 0; i < 90; i++) {
+    const x = 40 + rand() * 432, y = 40 + rand() * 432, r = 16 + rand() * 22, a = rand() * Math.PI * 2;
+    const tone = rand(), green = `rgb(${70 + tone * 50},${100 + tone * 55},${35 + tone * 30})`;
+    g.save(); g.translate(x, y); g.rotate(a);
+    g.fillStyle = green;
+    g.beginPath();
+    // Five pointed lobes, as on a London plane leaf.
+    for (let k = 0; k <= 10; k++) {
+      const t = k / 10 * Math.PI * 2, rr = k % 2 ? r * .55 : r;
+      g.lineTo(Math.cos(t) * rr, Math.sin(t) * rr * .9);
+    }
+    g.closePath(); g.fill();
+    g.strokeStyle = "rgba(40,60,20,.5)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(0, r * 1.3); g.stroke();
+    g.restore();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Plane-tree bark: grey-olive with the cream patches where the bark flakes off. */
+function barkTexture() {
+  const rand = seeded(9), c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#8a8670"; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 70; i++) {
+    const tone = rand();
+    g.fillStyle = tone > .6 ? `rgba(222,214,182,${.6 + rand() * .3})` : tone > .3 ? `rgba(120,124,96,.7)` : `rgba(96,90,72,.7)`;
+    g.beginPath(); g.ellipse(rand() * 256, rand() * 256, 8 + rand() * 26, 6 + rand() * 18, rand() * Math.PI, 0, Math.PI * 2); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1, 3);
+  return t;
+}
+
+/**
+ * London plane: a mottled trunk forking into tapered limbs, and a crown of leaf cards
+ * clustered at the limb ends. Card normals point out of the crown so it shades as a volume.
+ */
 function useTreeGeometry() {
   return useMemo(() => {
-    const rand = seeded(91), blobs: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 9; i++) {
-      const g = new THREE.IcosahedronGeometry(1.2 + rand() * .8, 3), p = g.getAttribute("position");
-      for (let k = 0; k < p.count; k++) {
-        const v = new THREE.Vector3().fromBufferAttribute(p, k), n = Math.sin(v.x * 3.1 + i) * Math.sin(v.y * 2.7) * Math.sin(v.z * 3.3 + i * 2);
-        v.multiplyScalar(1 + n * .18 + (rand() - .5) * .12); p.setXYZ(k, v.x, v.y, v.z);
-      }
-      const a = rand() * Math.PI * 2, r = i ? 1.1 + rand() * .7 : 0;
-      g.translate(Math.cos(a) * r, 6.6 + (rand() - .3) * 2, Math.sin(a) * r);
-      g.computeVertexNormals();
-      blobs.push(g);
+    const rand = seeded(91), wood: THREE.BufferGeometry[] = [], cards: THREE.BufferGeometry[] = [];
+    const trunk = new THREE.CylinderGeometry(.17, .28, 4.2, 12, 1);
+    trunk.translate(0, 2.1, 0);
+    wood.push(trunk);
+    const crown = new THREE.Vector3(0, 7, 0), tips: THREE.Vector3[] = [];
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2 + rand() * .5, lean = .45 + rand() * .35, len = 2.4 + rand() * 1.4;
+      const dir = new THREE.Vector3(Math.cos(a) * Math.sin(lean), Math.cos(lean), Math.sin(a) * Math.sin(lean));
+      const start = new THREE.Vector3(0, 3.9 + rand() * .4, 0), end = start.clone().addScaledVector(dir, len);
+      const limb = new THREE.CylinderGeometry(.05, .12, len, 7, 1);
+      limb.translate(0, len / 2, 0);
+      limb.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+      limb.translate(start.x, start.y, start.z);
+      wood.push(limb);
+      tips.push(end);
     }
-    const canopy = mergeGeometries(blobs);
-    const trunk = new THREE.CylinderGeometry(.16, .26, 5.6, 10);
-    trunk.translate(0, 2.8, 0);
-    const branches = [0, 1, 2, 3].map(i => {
-      const b = new THREE.CylinderGeometry(.06, .11, 2.6, 6), a = i * Math.PI / 2 + .4;
-      b.translate(0, 1.3, 0); b.rotateZ(.6); b.rotateY(a); b.translate(0, 4.6, 0);
-      return b;
-    });
-    return { canopy, trunk: mergeGeometries([trunk, ...branches]) };
+    for (const tip of tips) for (let k = 0; k < 26; k++) {
+      const size = .8 + rand() * .7, card = new THREE.PlaneGeometry(size, size);
+      card.rotateX(rand() * Math.PI); card.rotateY(rand() * Math.PI * 2); card.rotateZ(rand() * Math.PI);
+      const offset = new THREE.Vector3(rand() - .5, rand() - .35, rand() - .5).multiplyScalar(2.6);
+      card.translate(tip.x + offset.x, tip.y + offset.y, tip.z + offset.z);
+      const p = card.getAttribute("position"), n = card.getAttribute("normal");
+      for (let v = 0; v < p.count; v++) {
+        const out = new THREE.Vector3().fromBufferAttribute(p, v).sub(crown).multiply(new THREE.Vector3(1, 1.4, 1)).normalize();
+        n.setXYZ(v, out.x, out.y, out.z);
+      }
+      cards.push(card);
+    }
+    return { wood: mergeGeometries(wood), leaves: mergeGeometries(cards) };
   }, []);
 }
 
 function Trees({ positions }: { positions: [number, number, number][] }) {
-  const { canopy, trunk } = useTreeGeometry();
-  const ref = useMemo(() => {
+  const { wood, leaves } = useTreeGeometry();
+  const materials = useMemo(() => ({
+    leaves: new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: .45, side: THREE.DoubleSide, roughness: .85, color: "#d8e6c0" }),
+    bark: new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: .95 }),
+  }), []);
+  const matrices = useMemo(() => {
     const rand = seeded(17), m = new THREE.Object3D();
     return positions.map(p => { m.position.set(...p); m.rotation.set(0, rand() * Math.PI * 2, 0); m.scale.setScalar(.85 + rand() * .3); m.updateMatrix(); return m.matrix.clone(); });
   }, [positions]);
-  const set = (mesh: THREE.InstancedMesh | null) => { if (mesh) { ref.forEach((m, i) => mesh.setMatrixAt(i, m)); mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); } };
+  const set = (mesh: THREE.InstancedMesh | null) => { if (mesh) { matrices.forEach((m, i) => mesh.setMatrixAt(i, m)); mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); } };
   return (
     <group>
-      <instancedMesh ref={set} args={[canopy, undefined, positions.length]} castShadow>
-        <meshStandardMaterial color="#5a7434" roughness={.9} />
-      </instancedMesh>
-      <instancedMesh ref={set} args={[trunk, undefined, positions.length]} castShadow>
-        <meshStandardMaterial color="#8f876f" roughness={.95} />
-      </instancedMesh>
+      <instancedMesh ref={set} args={[leaves, materials.leaves, positions.length]} />
+      <instancedMesh ref={set} args={[wood, materials.bark, positions.length]} castShadow />
     </group>
   );
 }
@@ -141,15 +197,49 @@ function Lamp({ position }: { position: [number, number, number] }) {
   );
 }
 
-/** Parked car silhouette: body, glasshouse and wheels. */
+/** Side profile of a small hatchback, nose at +x, wheel arches cut out of the sill. */
+function carGeometries() {
+  const body = new THREE.Shape();
+  body.moveTo(-2, .3); body.lineTo(-2.05, .62); body.quadraticCurveTo(-2.05, .95, -1.75, .98);
+  body.lineTo(1.2, .98); body.quadraticCurveTo(1.95, .9, 2.02, .7); body.lineTo(2.05, .38); body.quadraticCurveTo(2.03, .3, 1.9, .3);
+  body.lineTo(1.65, .3); body.absarc(1.3, .3, .36, 0, Math.PI, false);
+  body.lineTo(-.95, .3); body.absarc(-1.3, .3, .36, 0, Math.PI, false); body.lineTo(-2, .3);
+  const bodyGeo = new THREE.ExtrudeGeometry(body, { depth: 1.62, bevelEnabled: true, bevelSize: .07, bevelThickness: .08, bevelSegments: 4, curveSegments: 16 });
+  bodyGeo.translate(0, 0, -.81);
+  const cabin = new THREE.Shape();
+  cabin.moveTo(-1.8, .96); cabin.lineTo(-1.62, 1.38); cabin.quadraticCurveTo(-1.5, 1.45, -1.3, 1.45);
+  cabin.lineTo(.15, 1.45); cabin.quadraticCurveTo(.35, 1.44, .5, 1.35); cabin.lineTo(1.15, .96); cabin.lineTo(-1.8, .96);
+  const cabinGeo = new THREE.ExtrudeGeometry(cabin, { depth: 1.4, bevelEnabled: true, bevelSize: .05, bevelThickness: .05, bevelSegments: 3, curveSegments: 12 });
+  cabinGeo.translate(0, 0, -.7);
+  const tyre = new THREE.TorusGeometry(.24, .09, 12, 28);
+  const rim = new THREE.CylinderGeometry(.2, .2, .2, 20); rim.rotateX(Math.PI / 2);
+  return { bodyGeo, cabinGeo, tyre, rim };
+}
+const carParts = { geo: null as ReturnType<typeof carGeometries> | null };
+const tyreMat = new THREE.MeshStandardMaterial({ color: "#161616", roughness: .9 });
+const rimMat = new THREE.MeshStandardMaterial({ color: "#b8b8b4", metalness: 1, roughness: .3 });
+const glassMat = new THREE.MeshPhysicalMaterial({ color: "#20272c", metalness: .2, roughness: .05, clearcoat: 1, envMapIntensity: 1.5 });
+
+/** Parked hatchback: rounded painted body with a dark glasshouse, tyres on alloy rims, lamps. */
 function Car({ position, rotation, color }: { position: [number, number, number]; rotation: number; color: string }) {
+  const geo = carParts.geo ??= carGeometries();
+  const paint = useMemo(() => new THREE.MeshPhysicalMaterial({ color, metalness: .5, roughness: .35, clearcoat: 1, clearcoatRoughness: .08 }), [color]);
   return (
     <group position={position} rotation-y={rotation}>
-      <mesh position={[0, .55, 0]} castShadow><boxGeometry args={[4.1, .7, 1.75]} /><meshStandardMaterial color={color} metalness={.6} roughness={.3} /></mesh>
-      <mesh position={[-.2, 1.08, 0]} castShadow><boxGeometry args={[2.2, .5, 1.6]} /><meshStandardMaterial color="#1d2328" metalness={.3} roughness={.1} /></mesh>
-      {[-1.3, 1.3].flatMap(x => [-.8, .8].map(z => (
-        <mesh key={`${x}${z}`} position={[x, .33, z]} rotation-x={Math.PI / 2}><cylinderGeometry args={[.33, .33, .22, 14]} /><meshStandardMaterial color="#151515" roughness={.8} /></mesh>
+      <mesh geometry={geo.bodyGeo} material={paint} castShadow />
+      <mesh geometry={geo.cabinGeo} material={glassMat} castShadow />
+      {[1.3, -1.3].flatMap(x => [-.83, .83].map(z => (
+        <group key={`${x}${z}`} position={[x, .33, z]}>
+          <mesh geometry={geo.tyre} material={tyreMat} />
+          <mesh geometry={geo.rim} material={rimMat} scale={[1, 1, .5]} />
+        </group>
       )))}
+      {[-.55, .55].map(z => (
+        <group key={z}>
+          <mesh position={[2.08, .72, z]} rotation-y={Math.PI / 2}><planeGeometry args={[.32, .12]} /><meshStandardMaterial color="#f5f3ea" emissive="#fff6e0" emissiveIntensity={.4} /></mesh>
+          <mesh position={[-2.1, .78, z]} rotation-y={-Math.PI / 2}><planeGeometry args={[.28, .12]} /><meshStandardMaterial color="#7d0c0c" emissive="#a01010" emissiveIntensity={.3} /></mesh>
+        </group>
+      ))}
     </group>
   );
 }

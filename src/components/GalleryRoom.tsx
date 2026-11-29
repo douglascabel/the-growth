@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import * as THREE from "three";
+import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
 import { concreteMaps, plasterMaps } from "@/lib/procedural-textures";
 
 /** Hall half-width and wall height in metres; the gable ridge rises to RIDGE. */
@@ -7,6 +8,12 @@ export const HALL = 7, WALL_H = 5.6, RIDGE = 8.3, WALL_T = .3;
 /** Arched window: width, sill height and overall height to the crown. */
 const WIN = { w: 1.7, sill: .5, h: 3.4 };
 const WINDOW_CENTRES = [-4.8, -1.6, 1.6, 4.8];
+/** Each opening along a wall run: its centre, and whether it is the entrance door. */
+type Opening = { x: number; door?: boolean };
+const WINDOWS: Opening[] = WINDOW_CENTRES.map(x => ({ x }));
+/** The front wall's second bay is the entrance: a glazed steel double door under a fanlight. */
+const ENTRANCE: Opening[] = WINDOW_CENTRES.map(x => ({ x, door: x === 1.6 }));
+const DOOR = { w: WIN.w, h: WIN.sill + WIN.h, leaf: 2.55 };
 
 function archPath(shape: THREE.Shape | THREE.Path, cx: number, w: number, y0: number, h: number) {
   const r = w / 2;
@@ -18,10 +25,14 @@ function archPath(shape: THREE.Shape | THREE.Path, cx: number, w: number, y0: nu
 }
 
 /** A wall with arched openings, extruded through its thickness; UVs run in metres. */
-function wallGeometry(length: number, centres: number[]) {
+function wallGeometry(length: number, openings: Opening[]) {
   const s = new THREE.Shape();
   s.moveTo(-length / 2, 0); s.lineTo(length / 2, 0); s.lineTo(length / 2, WALL_H); s.lineTo(-length / 2, WALL_H); s.lineTo(-length / 2, 0);
-  for (const c of centres) { const hole = new THREE.Path(); archPath(hole, c, WIN.w, WIN.sill, WIN.h); s.holes.push(hole); }
+  for (const o of openings) {
+    const hole = new THREE.Path();
+    if (o.door) archPath(hole, o.x, DOOR.w, 0, DOOR.h); else archPath(hole, o.x, WIN.w, WIN.sill, WIN.h);
+    s.holes.push(hole);
+  }
   const g = new THREE.ExtrudeGeometry(s, { depth: WALL_T, bevelEnabled: false, curveSegments: 24 });
   g.translate(0, 0, -WALL_T / 2);
   return g;
@@ -72,12 +83,112 @@ function ArchedWindow({ x }: { x: number }) {
   );
 }
 
-/** One wall run with its windows, placed so local -z faces the street. */
-function Wall({ position, rotation, wall, plaster }: { position: [number, number, number]; rotation: number; wall: THREE.BufferGeometry; plaster: THREE.Material }) {
+/**
+ * Entrance: two glazed steel leaves with solid kick panels and long bar handles, and a fixed
+ * arched fanlight above the transom, set in the wall's thickness.
+ */
+function DoubleDoor({ x }: { x: number }) {
+  const r = DOOR.w / 2, spring = DOOR.h - r;
+  const parts = useMemo(() => {
+    const fan = new THREE.Shape();
+    fan.moveTo(-r, DOOR.leaf); fan.lineTo(r, DOOR.leaf); fan.lineTo(r, spring); fan.absarc(0, spring, r, 0, Math.PI, false); fan.lineTo(-r, DOOR.leaf);
+    return { fan: new THREE.ShapeGeometry(fan, 32), ring: new THREE.TorusGeometry(r - .03, .03, 8, 40, Math.PI) };
+  }, [r, spring]);
+  const leafW = DOOR.w / 2 - .02;
+  return (
+    <group position={[x, 0, 0]}>
+      {[-1, 1].map(side => (
+        <group key={side} position={[side * (leafW / 2 + .01), 0, 0]}>
+          {/* Leaf frame. */}
+          {[-1, 1].map(e => <mesh key={e} position={[e * (leafW / 2 - .03), DOOR.leaf / 2, 0]} material={steel} castShadow><boxGeometry args={[.06, DOOR.leaf, .06]} /></mesh>)}
+          {[.03, 1.0, DOOR.leaf - .03].map(y => <mesh key={y} position={[0, y, 0]} material={steel} castShadow><boxGeometry args={[leafW, .06, .06]} /></mesh>)}
+          {/* Kick panel and glass. */}
+          <mesh position={[0, .52, 0]} material={steel} castShadow><boxGeometry args={[leafW - .06, .94, .025]} /></mesh>
+          <mesh position={[0, (1.0 + DOOR.leaf) / 2, 0]} material={glass} renderOrder={2}><planeGeometry args={[leafW - .06, DOOR.leaf - 1.06]} /></mesh>
+          {/* Vertical bar handles on both faces, next to the meeting stiles. */}
+          {[-1, 1].map(f => (
+            <mesh key={f} position={[-side * (leafW / 2 - .12), 1.05, f * .07]} castShadow>
+              <cylinderGeometry args={[.014, .014, .62, 12]} />
+              <meshStandardMaterial color="#b9b6ae" metalness={1} roughness={.25} />
+            </mesh>
+          ))}
+        </group>
+      ))}
+      <mesh position={[0, DOOR.leaf + .03, 0]} material={steel} castShadow><boxGeometry args={[DOOR.w, .08, .08]} /></mesh>
+      <mesh geometry={parts.ring} position={[0, spring, 0]} material={steel} castShadow />
+      <mesh geometry={parts.fan} material={glass} renderOrder={2} />
+      {/* Stone threshold. */}
+      <mesh position={[0, .01, 0]} receiveShadow><boxGeometry args={[DOOR.w + .1, .02, WALL_T + .1]} /><meshStandardMaterial color="#cfc9bd" roughness={.75} /></mesh>
+    </group>
+  );
+}
+
+/** One wall run with its openings, placed so local -z faces the street. */
+function Wall({ position, rotation, wall, plaster, openings = WINDOWS }: { position: [number, number, number]; rotation: number; wall: THREE.BufferGeometry; plaster: THREE.Material; openings?: Opening[] }) {
   return (
     <group position={position} rotation-y={rotation}>
       <mesh geometry={wall} material={plaster} castShadow receiveShadow />
-      {WINDOW_CENTRES.map(x => <ArchedWindow key={x} x={x} />)}
+      {openings.map(o => o.door ? <DoubleDoor key={o.x} x={o.x} /> : <ArchedWindow key={o.x} x={o.x} />)}
+    </group>
+  );
+}
+
+RectAreaLightUniformsLib.init();
+const PENDANT = { length: 5, y: 3.9 };
+const blackAluminium = new THREE.MeshStandardMaterial({ color: "#121314", metalness: .6, roughness: .35 });
+/**
+ * Minimal linear pendant: a 5 m black aluminium profile on two steel wires, with an opal
+ * diffuser underneath. A rect-area light gives the soft, even downlight such a fixture casts.
+ */
+function LinearPendant({ x }: { x: number }) {
+  return (
+    <group position={[x, PENDANT.y, 0]}>
+      <mesh material={blackAluminium} castShadow><boxGeometry args={[.05, .06, PENDANT.length]} /></mesh>
+      <mesh position={[0, -.031, 0]} rotation-x={Math.PI / 2}>
+        <planeGeometry args={[.04, PENDANT.length - .02]} />
+        <meshStandardMaterial color="#fff6e8" emissive="#ffe9cc" emissiveIntensity={4} toneMapped={false} />
+      </mesh>
+      {[-1, 1].map(e => (
+        <mesh key={e} position={[0, (WALL_H - .2 - PENDANT.y) / 2, e * (PENDANT.length / 2 - .4)]}>
+          <cylinderGeometry args={[.003, .003, WALL_H - .2 - PENDANT.y, 4]} />
+          <meshStandardMaterial color="#8a8a8a" metalness={1} roughness={.3} />
+        </mesh>
+      ))}
+      <rectAreaLight args={["#ffe4c4", 3.2, .05, PENDANT.length]} position={[0, -.04, 0]} rotation-x={-Math.PI / 2} />
+    </group>
+  );
+}
+/** Spot on a ceiling track: a small black cylinder aimed at `target`, warm and narrow. */
+function TrackSpot({ at, target }: { at: [number, number, number]; target: [number, number, number] }) {
+  const { light, quaternion } = useMemo(() => {
+    const light = new THREE.SpotLight("#ffd9ad", 26, 12, .32, .75, 2);
+    light.position.set(...at);
+    light.target.position.set(...target);
+    const dir = new THREE.Vector3(...target).sub(new THREE.Vector3(...at)).normalize();
+    return { light, quaternion: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir) };
+  }, [at, target]);
+  return (
+    <group>
+      <primitive object={light} />
+      <primitive object={light.target} />
+      <group position={at} quaternion={quaternion}>
+        <mesh position={[0, .08, 0]} material={blackAluminium}><cylinderGeometry args={[.045, .045, .16, 20]} /></mesh>
+        <mesh position={[0, -.001, 0]} rotation-x={Math.PI / 2}><circleGeometry args={[.035, 20]} /><meshStandardMaterial color="#fff1dc" emissive="#ffe2bd" emissiveIntensity={6} toneMapped={false} /></mesh>
+      </group>
+    </group>
+  );
+}
+/** The room's artificial light: two linear pendants and a short track of spots on the work. */
+function GalleryLights() {
+  const trackY = WALL_H - .3;
+  return (
+    <group>
+      <LinearPendant x={-2.2} />
+      <LinearPendant x={2.2} />
+      <mesh position={[0, trackY + .03, 1]} material={blackAluminium}><boxGeometry args={[4.2, .035, .035]} /></mesh>
+      <TrackSpot at={[-1.4, trackY, 1]} target={[0, .6, 0]} />
+      <TrackSpot at={[.4, trackY, 1]} target={[1.2, .5, 0]} />
+      <TrackSpot at={[1.8, trackY, 1]} target={[.9, 0, .7]} />
     </group>
   );
 }
@@ -102,7 +213,7 @@ export default function GalleryRoom() {
   const walls = useMemo(() => {
     const plaster = plasterMaps(512, .35);
     const material = new THREE.MeshStandardMaterial({ ...plaster, color: "#f2f0ea", roughness: 1 });
-    return { material, long: wallGeometry(2 * HALL + 2 * WALL_T, WINDOW_CENTRES), gable: gableGeometry() };
+    return { material, long: wallGeometry(2 * HALL + 2 * WALL_T, WINDOWS), front: wallGeometry(2 * HALL + 2 * WALL_T, ENTRANCE), gable: gableGeometry() };
   }, []);
   const timber = useMemo(() => {
     const c = document.createElement("canvas"); c.width = c.height = 256;
@@ -126,7 +237,7 @@ export default function GalleryRoom() {
       <Wall position={[-HALL - WALL_T / 2, 0, 0]} rotation={Math.PI / 2} wall={walls.long} plaster={walls.material} />
       <Wall position={[HALL + WALL_T / 2, 0, 0]} rotation={-Math.PI / 2} wall={walls.long} plaster={walls.material} />
       <Wall position={[0, 0, -HALL - WALL_T / 2]} rotation={0} wall={walls.long} plaster={walls.material} />
-      <Wall position={[0, 0, HALL + WALL_T / 2]} rotation={Math.PI} wall={walls.long} plaster={walls.material} />
+      <Wall position={[0, 0, HALL + WALL_T / 2]} rotation={Math.PI} wall={walls.front} plaster={walls.material} openings={ENTRANCE} />
       {[-1, 1].map(side => (
         <mesh key={side} geometry={walls.gable} material={walls.material} position={[0, 0, side * (HALL + WALL_T / 2)]} castShadow receiveShadow />
       ))}
@@ -145,6 +256,7 @@ export default function GalleryRoom() {
           ))}
         </group>
       ))}
+      <GalleryLights />
       {[-5, -2, 1, 4].map(z => (
         <group key={z}>
           <Beam a={[-HALL, WALL_H - .2, z]} b={[0, RIDGE - .2, z]} />
