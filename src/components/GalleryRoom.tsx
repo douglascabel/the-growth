@@ -98,7 +98,7 @@ function Beam({ a, b, size = .09 }: { a: [number, number, number]; b: [number, n
  * steel trusses with a long skylight down each slope.
  */
 export default function GalleryRoom() {
-  const floor = useMemo(() => concreteMaps(1024, 6), []);
+  const floor = useMemo(() => concreteMaps(1536, 2), []);
   const walls = useMemo(() => {
     const plaster = plasterMaps(512, .35);
     const material = new THREE.MeshStandardMaterial({ ...plaster, color: "#f2f0ea", roughness: 1 });
@@ -120,7 +120,7 @@ export default function GalleryRoom() {
     <group>
       <mesh rotation-x={-Math.PI / 2} receiveShadow>
         <planeGeometry args={[2 * HALL, 2 * HALL]} />
-        <meshStandardMaterial {...floor} color="#d2d0ca" envMapIntensity={.9} />
+        <meshStandardMaterial {...floor} color="#cfccc5" envMapIntensity={.35} />
       </mesh>
       {/* Skirting shadow line where the slab meets the walls. */}
       <Wall position={[-HALL - WALL_T / 2, 0, 0]} rotation={Math.PI / 2} wall={walls.long} plaster={walls.material} />

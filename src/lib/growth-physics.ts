@@ -1,14 +1,16 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_RESTITUTION, CONCRETE_FRICTION, CONCRETE_RESTITUTION, GOLD_DENSITY, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
 const PROBE_ITERATIONS=24;
-const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.08};
+/** Bar speed (m/s) above which the world steps at 1/240 s. */
+const FAST_BAR=.6;
+const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
 import { armClear, armClearMany, robotContacts } from './robot-kinematics';
 let ready:Promise<void>|undefined;
 export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
   ready??=RAPIER.init();await ready;
   let world:RAPIER.World;
   let bodies=new Map<number,RAPIER.RigidBody>();
-  let quietTime=0;
+  let quietTime=0,fast=false;
   let robot:RAPIER.RigidBody[]=[];
   const reset=()=>{
     world?.free();world=new RAPIER.World({x:0,y:-9.81,z:0});
@@ -122,8 +124,10 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     robot.forEach((body,index)=>body.collider(0).setCollisionGroups(
       s.pushing?(index>=4?0x00040002:0x00040000):s.phase==='remove'?0x00040000:0x00040001));
     const robotStarts=robot.map(body=>({p:body.translation(),q:body.rotation()}));
-    // Fixed substeps keep stacking and contact independent of render frame rate.
-    const steps=Math.max(1,Math.ceil(dt/(1/120)));world.timestep=dt/steps;
+    // Fixed substeps keep stacking and contact independent of render frame rate. While a bar is
+    // falling or tumbling fast, halve them: a heavy bar landing on another at 1/120 s drives it
+    // millimetres into the concrete, and it pops back out as a strange bounce.
+    const steps=Math.max(1,Math.ceil(dt/(fast?1/240:1/120)));world.timestep=dt/steps;
     const held=bodies.get(s.active),bar=s.bars[s.active],start=held?.translation(),startQ=held?.rotation();
     for(let i=0;i<steps;i++){
       const u=(i+1)/steps;
@@ -141,11 +145,12 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       }
       world.step();
     }
-    let fallen=false,quiet=true;
+    let fallen=false,quiet=true;fast=false;
     for(const [i,body] of bodies){
       const b=s.bars[i];if(!b||(s.active===i&&s.carry))continue;
       const p=body.translation(),q=body.rotation();b.p=[p.x,p.y,p.z];b.q={...q};
-      const v=body.linvel(),a=body.angvel();if(Math.hypot(v.x,v.y,v.z)>.025||Math.hypot(a.x,a.y,a.z)>.1)quiet=false;
+      const v=body.linvel(),a=body.angvel(),speed=Math.hypot(v.x,v.y,v.z);if(speed>.025||Math.hypot(a.x,a.y,a.z)>.1)quiet=false;
+      if(speed>FAST_BAR)fast=true;
       if(b.inTower&&b.layer>1&&(1-2*(q.x*q.x+q.z*q.z)<.85||p.y<(b.layer+.5)*BAR.H*.75))fallen=true;
     }
     quietTime=quiet?quietTime+dt:0;return fallen;

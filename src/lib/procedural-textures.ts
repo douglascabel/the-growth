@@ -57,8 +57,8 @@ function normalMap(height: Float32Array, size: number, strength: number, repeat:
 export type SurfaceMaps = { map: THREE.Texture; roughnessMap: THREE.Texture; normalMap: THREE.Texture };
 
 /**
- * Power-trowelled, sealed concrete slab: cloudy grey with trowel swirls, fine aggregate,
- * faint stains and saw-cut joints every `joint` tiles. One tile spans `1 / repeat` of the floor.
+ * Matte cement screed poured in one piece: cloudy grey with soft trowel swirls, fine sand
+ * grain, a few pores and faint stains. No joints, no polish.
  */
 export function concreteMaps(size = 1024, repeat = 4): SurfaceMaps {
   const { fbm, rand } = makeNoise(7);
@@ -68,27 +68,25 @@ export function concreteMaps(size = 1024, repeat = 4): SurfaceMaps {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const u = x / size, v = y / size, i = y * size + x;
     const cloud = fbm(u, v, 3, 6, .55), swirl = fbm(u + cloud * .15, v - cloud * .1, 12, 3), grain = fbm(u, v, 128, 2);
-    // Saw cut on the tile edge: a thin dark groove.
-    const edge = Math.min(u, v, 1 - u, 1 - v) * size, joint = edge < 1.6 ? 1 - edge / 1.6 : 0;
     let tone = .62 + (cloud - .5) * .22 + (swirl - .5) * .07 + (grain - .5) * .05;
     const stain = fbm(u + .3, v + .7, 2, 4);
     if (stain > .62) tone -= (stain - .62) * .35;
-    tone -= joint * .28;
-    height[i] = grain * .5 + swirl * .3 - joint * 2;
+    height[i] = grain * .5 + swirl * .3;
     const k = i * 4;
     color.img.data[k] = Math.min(255, tone * 236); color.img.data[k + 1] = Math.min(255, tone * 233); color.img.data[k + 2] = Math.min(255, tone * 226); color.img.data[k + 3] = 255;
-    // Sealed and polished: glossy where trowelled, duller in wear paths and the joints.
-    const r = .28 + (swirl - .5) * .22 + (fbm(u, v, 6, 3) - .5) * .25 + joint * .4;
+    // Unsealed cement: matte everywhere, a touch smoother where the trowel burnished it.
+    const r = .86 - (swirl - .5) * .12 + (fbm(u, v, 6, 3) - .5) * .1 + (grain - .5) * .08;
     rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = Math.max(0, Math.min(255, r * 255)); rough.img.data[k + 3] = 255;
   }
   color.g.putImageData(color.img, 0, 0);
   // Exposed aggregate: tiny light and dark stones.
   for (const [x, y, t] of specks) {
-    color.g.fillStyle = t > .5 ? `rgba(225,222,214,${.25 + t * .3})` : `rgba(70,68,64,${.2 + t * .3})`;
-    color.g.beginPath(); color.g.arc(x * size, y * size, .6 + t * 1.6, 0, Math.PI * 2); color.g.fill();
+    // Sand grains and the odd air pore, low contrast.
+    color.g.fillStyle = t > .5 ? `rgba(205,202,196,${.12 + t * .15})` : `rgba(80,78,74,${.12 + t * .2})`;
+    color.g.beginPath(); color.g.arc(x * size, y * size, .5 + t * .9, 0, Math.PI * 2); color.g.fill();
   }
   rough.g.putImageData(rough.img, 0, 0);
-  return { map: texture(color.c, true, repeat), roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, 1.2, repeat) };
+  return { map: texture(color.c, true, repeat), roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, .7, repeat) };
 }
 
 /** Grey asphalt with bitumen sheen and light chippings. */
@@ -210,4 +208,22 @@ export function haussmannFacade(bays: number, floors: number, seed: number) {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
   return { texture: t, aspect: W / H, groundRatio: ground / H };
+}
+
+/**
+ * Industrial two-pack enamel over cast metal: fine orange-peel ripple in the clear coat and
+ * a slightly uneven satin sheen, with the odd dust speck. Tileable; pair with clearcoat.
+ */
+export function paintMaps(size = 512, repeat = 6): { roughnessMap: THREE.Texture; normalMap: THREE.Texture } {
+  const { fbm, rand } = makeNoise(131);
+  const height = new Float32Array(size * size), rough = canvas(size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size, v = y / size, i = y * size + x, k = i * 4;
+    const peel = fbm(u, v, 24, 3, .45), sheen = fbm(u, v, 3, 3);
+    height[i] = peel;
+    const r = .42 + (sheen - .5) * .14 + (peel - .5) * .06 + (rand() > .9985 ? .3 : 0);
+    rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = Math.min(255, r * 255); rough.img.data[k + 3] = 255;
+  }
+  rough.g.putImageData(rough.img, 0, 0);
+  return { roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, 2.2, repeat) };
 }

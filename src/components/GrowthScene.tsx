@@ -10,6 +10,7 @@ import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { createDynamics } from "@/lib/growth-physics";
 import { addLingotUVs, lingotHullPoints, normalizeLingot } from "@/lib/lingot-geometry";
+import { paintMaps } from "@/lib/procedural-textures";
 import GalleryRoom from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
 
@@ -58,6 +59,7 @@ function prepareRobot(scene: THREE.Group) {
   for (const name of robotJointNames) {
     if (!joints.has(name)) throw new Error(`Missing ${name} node in ${robotGlbUrl}`);
   }
+  paintRobot(scene);
   const joint = (name:RobotJointName) => joints.get(name)!;
   // The authored hand opens 50 mm; scale it so the open pads clear a 62 mm bar.
   joint("robot contact surface").scale.multiplyScalar(GRIPPER_SCALE);
@@ -96,6 +98,40 @@ function prepareRobot(scene: THREE.Group) {
     },
   });
   return scene;
+}
+
+/**
+ * KUKA orange is enamel on cast aluminium: a satin base under a clear coat with a fine
+ * orange-peel ripple, so highlights break up the way real painted metal does. The black
+ * motor housings get a duller powder coat.
+ */
+function paintRobot(scene: THREE.Object3D) {
+  const peel = paintMaps(512, 8);
+  const done = new Map<THREE.Material, THREE.Material>();
+  scene.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    const source = mesh.material as THREE.MeshPhysicalMaterial;
+    const orange = source.name.startsWith("Orange-housing"), motor = source.name.startsWith("Motor-black");
+    if (!orange && !motor) return;
+    let paint = done.get(source);
+    if (!paint) {
+      const m = source.clone();
+      m.metalness = 0;
+      m.roughness = orange ? 1 : 1.3;
+      m.roughnessMap = peel.roughnessMap;
+      m.normalMap = peel.normalMap;
+      m.normalScale = new THREE.Vector2(orange ? .18 : .35, orange ? .18 : .35);
+      m.clearcoat = orange ? .75 : .25;
+      m.clearcoatRoughness = orange ? .16 : .4;
+      m.clearcoatNormalMap = peel.normalMap;
+      m.clearcoatNormalScale = new THREE.Vector2(.35, .35);
+      if (motor) m.color.set("#121314");
+      paint = m;
+      done.set(source, paint);
+    }
+    mesh.material = paint;
+  });
 }
 
 function useGoldMaterial() {

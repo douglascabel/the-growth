@@ -67,7 +67,7 @@ export const GOLD_DENSITY = 19300;
 export const BAR_RESTITUTION = .02;
 /** Steel-trowelled concrete floor against gold: slightly less grip than metal on metal, a low bounce. */
 export const CONCRETE_FRICTION = .5;
-export const CONCRETE_RESTITUTION = .18;
+export const CONCRETE_RESTITUTION = .06;
 export type Placement = { x:number; z:number; yaw:number; layer:number; slot:number };
 export type Bar = { p:Vec; yaw:number; pitch:number; roll:number; visible:boolean; layer:number; slot:number; inTower:boolean; q?:Quat; loose?:boolean;
   /** Attempts to tip this bar from its side onto its base, and to turn it over in the air. */
@@ -236,23 +236,44 @@ const PEAK=1.5;
 /** A pose the hand moves into at `pace`; the flags hold for the move that starts here. */
 type Key={p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace;carry?:boolean;closed?:boolean;pushing?:boolean};
 const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)));
+/** Travel moves that turn A1 more than this swing round the base instead of cutting across it. */
+const SWING=.3;
+/**
+ * Hand pose a fraction `u` along a move. Long travel swings round the robot like a joint move:
+ * A1 turns, reach and height blend, and the hand keeps its heading relative to the arm. A straight
+ * line between two sides of the robot would pass over, or through, its own base.
+ */
+export function pathPose(a:{p:Vec;yaw:number;tilt:number;roll?:number},b:{p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace},u:number):{p:Vec;yaw:number;tilt:number;roll:number} {
+  const tilt=mix(a.tilt,b.tilt,u),roll=mix(a.roll??0,b.roll??0,u);
+  if(b.pace===TRAVEL){
+    const ax=a.p[0]-ROBOT_BASE.x,az=a.p[2]-ROBOT_BASE.z,bx=b.p[0]-ROBOT_BASE.x,bz=b.p[2]-ROBOT_BASE.z;
+    const fa=Math.atan2(-az,ax),fb=Math.atan2(-bz,bx),swing=Math.atan2(Math.sin(fb-fa),Math.cos(fb-fa));
+    if(Math.abs(swing)>SWING){
+      const r=mix(Math.hypot(ax,az),Math.hypot(bx,bz),u),f=fa+swing*u;
+      const rel=nearestAngle(b.yaw-swing,a.yaw);
+      return {p:[ROBOT_BASE.x+r*Math.cos(f),mix(a.p[1],b.p[1],u),ROBOT_BASE.z-r*Math.sin(f)],yaw:mix(a.yaw,rel,u)+swing*u,tilt,roll};
+    }
+  }
+  return {p:[mix(a.p[0],b.p[0],u),mix(a.p[1],b.p[1],u),mix(a.p[2],b.p[2],u)],yaw:mix(a.yaw,b.yaw,u),tilt,roll};
+}
 export function segmentTime(a:{p:Vec;yaw:number;tilt:number;roll?:number},b:{p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace},rig:RigProfile=RIG):number {
   // Walk the straight tool path and find each axis's steepest stretch: near the wrist
   // singularity A4 and A6 can swing far faster mid-move than their end poses suggest.
   // A smoothstep move runs at 6u(1-u) times its mean rate, so that is what each axis may not exceed.
   let joints=0,prev=solveIK(a.p,a.yaw,rig,a.tilt,undefined,a.roll??0);
   for(let n=1;n<=SAMPLES;n++){
-    const u=n/SAMPLES,mid=(n-.5)/SAMPLES,p:Vec=[mix(a.p[0],b.p[0],u),mix(a.p[1],b.p[1],u),mix(a.p[2],b.p[2],u)];
-    const ik=solveIK(p,mix(a.yaw,b.yaw,u),rig,mix(a.tilt,b.tilt,u),prev,mix(a.roll??0,b.roll??0,u)),gain=6*mid*(1-mid)*SAMPLES;
+    const u=n/SAMPLES,mid=(n-.5)/SAMPLES,q=pathPose(a,b,u);
+    const ik=solveIK(q.p,q.yaw,rig,q.tilt,prev,q.roll),gain=6*mid*(1-mid)*SAMPLES;
     const step=Math.max(turn(ik.yaw-prev.yaw),Math.abs(ik.shoulder-prev.shoulder),Math.abs(ik.elbow-prev.elbow),
       Math.abs(ik.forearm-prev.forearm)/WRIST_SPEEDUP,Math.abs(ik.wrist-prev.wrist)/WRIST_SPEEDUP,Math.abs(ik.roll-prev.roll)/WRIST_SPEEDUP);
     joints=Math.max(joints,step*gain);prev=ik;
   }
-  const distance=Math.hypot(b.p[0]-a.p[0],b.p[1]-a.p[1],b.p[2]-a.p[2]);
+  let distance=0,last=a.p;
+  for(let n=1;n<=8;n++){const p=pathPose(a,b,n/8).p;distance+=Math.hypot(p[0]-last[0],p[1]-last[1],p[2]-last[2]);last=p;}
   return Math.max(b.pace.min,PEAK*distance/b.pace.v,joints/b.pace.w);
 }
 /** Path samples per move for the joint-speed check. */
-const SAMPLES=24;
+const SAMPLES=96;
 /** The wrist axes (A4-A6) may turn this much faster than the main axes. */
 const WRIST_SPEEDUP=1.5;
 /**
@@ -265,7 +286,7 @@ function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;
     const a=keys[i]!,b=keys[i+1]!,duration=times[i]??=segmentTime(a,b,s.rig),last=i===keys.length-2;
     if(t<start+duration||last){
       const u=smooth((t-start)/duration);
-      s.tool=[mix(a.p[0],b.p[0],u),mix(a.p[1],b.p[1],u),mix(a.p[2],b.p[2],u)];s.toolYaw=mix(a.yaw,b.yaw,u);s.toolTilt=mix(a.tilt,b.tilt,u);s.toolRoll=mix(a.roll??0,b.roll??0,u);
+      const q=pathPose(a,b,u);s.tool=q.p;s.toolYaw=q.yaw;s.toolTilt=q.tilt;s.toolRoll=q.roll;
       s.carry=!!a.carry;s.closed=!!a.closed;s.pushing=!!a.pushing;
       return {seg:i,u,done:last&&t>=start+duration};
     }

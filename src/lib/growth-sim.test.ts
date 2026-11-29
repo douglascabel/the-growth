@@ -281,6 +281,14 @@ describe('reach-limited sculpture',()=>{
    }
    expect(checked).toBe(true);
  });
+ it('swings round its base between bars on opposite sides instead of reaching across it',()=>{
+   // After a collapse the bars lie all round the robot and the next tower may stand on the far side.
+   const s=createSim(()=>.3);s.phase='build';s.tower={x:-.95,z:0};let k=7;const rnd=()=>{k=(k*16807)%2147483647;return k/2147483647;};
+   s.bars.forEach(b=>{const a=rnd()*Math.PI*2,r=1+rnd()*.35,y=rnd()*6;b.p=[Math.cos(a)*r,.02,Math.sin(a)*r];b.q={x:0,y:Math.sin(y/2),z:0,w:Math.cos(y/2)};});
+   let closest=9;
+   for(let i=0;i<200*60;i++){stepSim(s,1/60);closest=Math.min(closest,Math.hypot(s.tool[0]-ROBOT_BASE.x,s.tool[2]-ROBOT_BASE.z));}
+   expect(s.placed).toBeGreaterThan(0);expect(closest).toBeGreaterThan(.7);
+ },60000);
  it('speeds up only the robot: physics always advances in real time',()=>{
    const s=built();const steps:number[]=[];
    s.physics={reset:()=>{},step:(_s,dt)=>{steps.push(dt);return false;},settled:()=>true};
