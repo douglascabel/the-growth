@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
+import {armInTower,TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
@@ -140,7 +140,7 @@ describe('reach-limited sculpture',()=>{
    expect(s.active).toBe(-1);expect(s.removalHistory).toHaveLength(0);
  });
  it('does not leave deconstruction frozen when the tower keeps jittering',()=>{
-   const s=built();s.random=()=>.1;s.physics={reset:()=>{},step:()=>false,settled:()=>false,armClear:()=>true,chooseRemoval:(_state,candidates)=>candidates[0]};
+   const s=built();s.random=()=>.1;s.physics={reset:()=>{},step:()=>false,settled:()=>false,chooseRemoval:(_state,candidates)=>candidates[0]};
    advance(s,9);expect(s.phase).toBe('remove');expect(s.removalHistory).toHaveLength(1);expect(s.active).toBeGreaterThanOrEqual(0);
  });
  it('finds a reachable extraction route through the actual gaps between bars',async()=>{
@@ -302,8 +302,8 @@ describe('reach-limited sculpture',()=>{
    stepSim(s,1/60,4);
    expect(steps).toEqual([1/60]);expect(s.phaseT).toBeCloseTo(4/60,9);expect(s.t).toBeCloseTo(1/60,9);
  });
- it('weighs what the bar would in solid gold, within the robot payload',()=>{
-   expect(BAR_MASS).toBeGreaterThan(6);expect(BAR_MASS).toBeLessThan(6.5);expect(BAR_MASS).toBeLessThan(ROBOT_PAYLOAD/2);
+ it("gives the bars the artists' weight, within the robot payload",()=>{
+   expect(BAR_MASS).toBe(12);expect(BAR_MASS).toBeLessThan(ROBOT_PAYLOAD);
  });
  it('pulls bars along both axes of the tower',()=>{
    let r=5;const s=built();s.random=()=>{r=(Math.imul(r,1664525)+1013904223)>>>0;return r/4294967296;};
@@ -314,6 +314,22 @@ describe('reach-limited sculpture',()=>{
    }
    expect(pulled[0]).toBeGreaterThanOrEqual(2);expect(pulled[1]).toBeGreaterThanOrEqual(2);
  },60000);
+ it('never passes the arm through the standing tower, whatever it fetches',()=>{
+   // Twenty stories up, with bars flat and on edge all round, some behind the tower.
+   const s=createSim(()=>.4);s.phase='build';s.placed=60;
+   s.bars.forEach((b,i)=>{
+     if(i<60){const p=placement(i);b.p=[p.x,p.layer*(BAR.H*.99+.0003)+BAR.H/2,p.z];b.yaw=p.yaw;b.q={x:0,y:Math.sin(p.yaw/2),z:0,w:Math.cos(p.yaw/2)};b.layer=p.layer;b.slot=p.slot;b.inTower=true;return;}
+     let a=i*2.4;const r=1+((i*7)%10)*.055,y=i*1.7,f=i%2?Math.PI/2:0,sx=Math.sin(f/2),cx=Math.cos(f/2);
+     while(Math.hypot(Math.cos(a)*r-TOWER.x,Math.sin(a)*r)<.25)a+=.5;
+     b.p=[Math.cos(a)*r,.032,Math.sin(a)*r];b.yaw=y;b.q={x:Math.cos(y/2)*sx,y:Math.sin(y/2)*cx,z:-Math.sin(y/2)*sx,w:Math.cos(y/2)*cx};});
+   let deepest=0;
+   for(let i=0;i<900*30&&s.placed<78;i++){
+     stepSim(s,1/30);if(!s.joints)continue;
+     const top=Math.max(...s.bars.filter(b=>b.inTower&&b!==s.bars[s.active]).map(b=>b.p[1]+BAR.H/2));
+     deepest=Math.max(deepest,armInTower(s.tower,top,s.joints,s.rig,[],0));
+   }
+   expect(s.placed).toBeGreaterThan(66);expect(deepest).toBeLessThan(.02);
+ },90000);
  it('never swaps the jaws under a held bar',()=>{
    // The empty hand may use either jaw; the exact frame may not.
    for(const roll of [-3,-1.8,-.4,.9,2.2,3.1])for(const tilt of [-1.5,-.3,.7,1.5]){

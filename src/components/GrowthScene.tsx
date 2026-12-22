@@ -1,26 +1,25 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
-import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { Environment, OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
-import { ToneMappingMode } from "postprocessing";
+import { SMAAPreset, ToneMappingMode } from "postprocessing";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { createDynamics } from "@/lib/growth-physics";
-import { addLingotUVs, normalizeLingot } from "@/lib/lingot-geometry";
+import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
 import { paintMaps } from "@/lib/procedural-textures";
 import GalleryRoom from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
+import SupplyCables from "./SupplyCables";
 
 
 const PLAN_BUDGET_MS = 4;
 const modelBase = `${import.meta.env.BASE_URL}models/`;
 const robotGlbUrl = `${modelBase}kuka-kr16-r2010.glb`;
-// Baked by scripts/bake-gold-bar.mjs from the detailed gold-bar.glb: a smooth bar plus the
-// stamped "1000g / FINE GOLD / 999.9" and logo as relief and cavity maps.
-const goldBarGlbUrl = `${modelBase}gold-bar/gold-bar-base.glb`;
+// The stamped "1000g / FINE GOLD / 999.9" and logo are relief and cavity maps baked by
+// scripts/bake-gold-bar.mjs from the detailed gold-bar.glb.
 const goldTextureUrls = [
   `${modelBase}gold-bar/material/color-1k.jpg`,
   `${modelBase}gold-bar/material/roughness-1k.jpg`,
@@ -52,7 +51,9 @@ function prepareRobot(scene: THREE.Group) {
     if (arrows.has(object.name)) object.visible = false;
     if ((object as THREE.Mesh).isMesh) {
       const mesh = object as THREE.Mesh;
-      mesh.castShadow = true;
+      // Bolt heads cast nothing visible, but there are 73,000 vertices of them in every shadow map.
+      mesh.geometry.computeBoundingSphere();
+      mesh.castShadow = (mesh.geometry.boundingSphere?.radius ?? 1) > .025;
       mesh.receiveShadow = true;
     }
   });
@@ -150,9 +151,8 @@ function useGoldMaterial() {
     }
     return new THREE.MeshPhysicalMaterial({
       // The supplied wear maps give the surface life; the tint is the gold alloy colour.
-      color: "#d9a625", map: colorMap, roughnessMap, metalness: 1, roughness: .3,
+      color: "#e0ab38", map: colorMap, roughnessMap, metalness: 1, roughness: .19, envMapIntensity: 1.5,
       bumpMap: reliefMap, bumpScale: GOLD_STAMP_DEPTH, aoMap: cavityMap, aoMapIntensity: 1,
-      clearcoat: .08, clearcoatRoughness: .22,
     });
   }, [colorMap, roughnessMap, reliefMap, cavityMap]);
 }
@@ -188,32 +188,8 @@ function useOptionalRobot() {
 }
 
 function useLingotGeometry() {
-  const fallback = useMemo(() => new RoundedBoxGeometry(155.37, 41.45, 62.14, 6, 3), []);
-  const [source, setSource] = useState<THREE.BufferGeometry | null>(null);
-  useEffect(() => {
-    let live = true;
-    new GLTFLoader().load(goldBarGlbUrl, gltf => {
-      gltf.scene.updateMatrixWorld(true);
-      let geometry: THREE.BufferGeometry | undefined;
-      gltf.scene.traverse(child => {
-        if (!geometry && (child as THREE.Mesh).isMesh) {
-          const mesh = child as THREE.Mesh;
-          // The baked base is already in the scene frame, stamped top +Y.
-          geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
-        }
-      });
-      if (live) setSource(geometry ?? null);
-      else geometry?.dispose();
-    }, undefined, () => {
-      console.error(`Could not load the gold-bar model from ${goldBarGlbUrl}`);
-      if (live) setSource(null);
-    });
-    return () => { live = false; };
-  }, []);
-  const geometry = useMemo(() => addLingotUVs(normalizeLingot(source ?? fallback)), [source, fallback]);
+  const geometry = useMemo(() => addLingotUVs(lingotGeometry()), []);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  useEffect(() => () => fallback.dispose(), [fallback]);
-  useEffect(() => () => source?.dispose(), [source]);
   return geometry;
 }
 
@@ -306,6 +282,49 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
   return null;
 }
 
+/**
+ * Light and reflections taken from the hall itself. The city sky alone lit everything as if it
+ * stood outdoors and left hard dark skylines mirrored in the gold. Once the room is drawn, it is
+ * photographed all round from beside the robot, without robot and bars, and that picture becomes
+ * the environment of everything indoors; the street keeps the open sky.
+ */
+function HallReflections({ street, movers }: { street: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null> }) {
+  const { gl, scene } = useThree();
+  const frames = useRef(0), target = useRef<THREE.WebGLRenderTarget | null>(null);
+  useEffect(() => () => target.current?.dispose(), []);
+  useFrame(() => {
+    // Wait for the sky and a few frames, so textures and shadows are in place.
+    if (target.current || !scene.environment || ++frames.current < 8) return;
+    const sky = scene.environment;
+    street.current?.traverse((object) => {
+      const material = (object as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (material?.isMeshStandardMaterial) { material.envMap = sky; material.envMapIntensity = .8; material.needsUpdate = true; }
+    });
+    const cube = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    const eye = new THREE.CubeCamera(.1, 400, cube);
+    eye.position.set(.55, 1.35, .35);
+    if (movers.current) movers.current.visible = false;
+    const pmrem = new THREE.PMREMGenerator(gl);
+    // First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
+    // picture before: that is daylight bouncing from slab to wall and back.
+    scene.environmentIntensity = .3;
+    for (let bounce = 0; bounce < 3; bounce++) {
+      eye.update(gl, scene);
+      const lit = pmrem.fromCubemap(cube.texture);
+      scene.environment = lit.texture;
+      scene.environmentIntensity = INDOOR_LIGHT;
+      target.current?.dispose();
+      target.current = lit;
+    }
+    if (movers.current) movers.current.visible = true;
+    pmrem.dispose();
+    cube.dispose();
+  });
+  return null;
+}
+
+/** Strength of the hall's own bounced light. */
+const INDOOR_LIGHT = .62;
 /** Late-morning sun over Paris: it rakes through the street-side windows onto the slab. */
 const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
 const hdriUrl = `${import.meta.env.BASE_URL}hdri/city.exr`;
@@ -313,13 +332,13 @@ const hdriUrl = `${import.meta.env.BASE_URL}hdri/city.exr`;
 /**
  * Render quality tier. Chrome and Edge on a desktop start high; Safari, whose WebGL runs
  * through Metal translation, and phones or low-core machines start at medium. A frame-rate
- * monitor steps down (pixel ratio, shadow resolution, then ambient occlusion and SMAA) if
+ * monitor steps down (pixel ratio, shadow resolution, then ambient occlusion and bloom) if
  * the scene cannot hold its frame rate, and back up when it can.
  */
 type Quality = 0 | 1 | 2;
 const QUALITY = {
-  dpr: [[1, 1], [1, 1.5], [1, 2]] as [number, number][],
-  shadow: [1024, 2048, 4096],
+  dpr: [[1, 1.25], [1, 1.75], [1, 2]] as [number, number][],
+  shadow: [2048, 4096, 4096],
 };
 function initialQuality(): Quality {
   if (typeof navigator === "undefined") return 1;
@@ -338,6 +357,7 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
     next.planBudget = PLAN_BUDGET_MS;
     return next;
   }, [obj]);
+  const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null);
   const { camera, size } = useThree();
   useEffect(() => {
     if (!(camera instanceof THREE.PerspectiveCamera)) return;
@@ -345,7 +365,7 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
     camera.updateProjectionMatrix();
   }, [camera, size.width]);
   const sun = useMemo(() => {
-    const light = new THREE.DirectionalLight("#fff0da", 3.6);
+    const light = new THREE.DirectionalLight("#ffedd2", 5.2);
     light.position.copy(SUN).multiplyScalar(30);
     light.castShadow = true;
     light.shadow.mapSize.set(4096, 4096);
@@ -369,16 +389,20 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
       <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} />
       {/* Image-based light from a real city sky: soft fill and true reflections on gold and steel. */}
       <Environment files={hdriUrl} environmentIntensity={.8} />
+      <HallReflections street={street} movers={movers} />
       <primitive object={sun} />
       <primitive object={sun.target} />
       {/* Bounce from the sunlit slab and walls inside the hall. */}
-      <hemisphereLight args={["#eef2f6", "#c9c0b0", .6]} />
+      <hemisphereLight args={["#f6efe4", "#b9ab98", .1]} />
       <GalleryRoom />
-      <ParisStreet />
+      <group ref={street}><ParisStreet /></group>
 
       <Suspense fallback={null}>
-        <Robot sim={sim} obj={obj} />
-        <Bars sim={sim} geometry={lingotGeometry} />
+        <group ref={movers}>
+          <Robot sim={sim} obj={obj} />
+          <Bars sim={sim} geometry={lingotGeometry} />
+        </group>
+        <SupplyCables />
         <Stepper sim={sim} geometry={lingotGeometry} robot={obj} speed={speed} />
       </Suspense>
 
@@ -389,19 +413,21 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
         minDistance={0.6} maxDistance={5.8} maxPolarAngle={Math.PI / 2 - 0.03}
         autoRotate autoRotateSpeed={0.35}
       />
+      {/* Edges are smoothed twice: 4x multisampling on the geometry, then SMAA on what is left
+          (glints and shadow lines) after tone mapping, where they are as bright as they will look. */}
       {quality > 0 ? (
-        <EffectComposer key="full" multisampling={0} enableNormalPass={false}>
-          <N8AO aoRadius={0.6} distanceFalloff={0.8} intensity={2.4} halfRes quality={quality > 1 ? "medium" : "low"} />
-          <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.35} />
-          <ToneMapping mode={ToneMappingMode.NEUTRAL} />
-          <Vignette offset={0.3} darkness={0.45} />
-          <SMAA />
+        <EffectComposer key="full" multisampling={4} enableNormalPass={false}>
+          <N8AO aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={quality < 2} depthAwareUpsampling quality="medium" />
+          <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.3} intensity={0.3} />
+          <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+          <Vignette offset={0.3} darkness={0.4} />
+          <SMAA preset={SMAAPreset.HIGH} />
         </EffectComposer>
       ) : (
-        // Lightest chain: tone mapping and a touch of bloom only.
-        <EffectComposer key="lite" multisampling={0} enableNormalPass={false}>
-          <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.2} intensity={0.3} />
-          <ToneMapping mode={ToneMappingMode.NEUTRAL} />
+        // Lightest chain: no ambient occlusion or bloom, but never without smooth edges.
+        <EffectComposer key="lite" multisampling={4} enableNormalPass={false}>
+          <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+          <SMAA />
         </EffectComposer>
       )}
     </>
@@ -431,7 +457,7 @@ export default function GrowthScene() {
   return (
     <div id="growth" className="relative h-full w-full">
       <Canvas
-        shadows
+        shadows="percentage"
         dpr={QUALITY.dpr[quality] ?? 1}
         camera={{ position: [4.3, 2.3, 3.9], fov: 50, near: 0.05, far: 600 }}
         // Tone mapping happens once, in the post-processing chain.

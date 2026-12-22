@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import * as THREE from "three";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
-import { concreteMaps, plasterMaps } from "@/lib/procedural-textures";
+import { useTexture } from "@react-three/drei";
+import { oldGlassNormal, plasterMaps } from "@/lib/procedural-textures";
 
 /** Hall half-width and wall height in metres; the gable ridge rises to RIDGE. */
 export const HALL = 7, WALL_H = 5.6, RIDGE = 8.3, WALL_T = .3;
@@ -47,12 +48,26 @@ function gableGeometry() {
 }
 
 const steel = new THREE.MeshStandardMaterial({ color: "#23272a", metalness: .7, roughness: .42 });
-/** Thin float glass: almost clear, with a faint green edge tint and sharp reflections. */
+/**
+ * Old drawn window glass: clear face on, mirroring the room and the sky at a glance (Fresnel), with
+ * the faint waviness and green cast of century-old panes. Its reflections stay fully opaque
+ * however clear the pane, which ordinary transparency would fade away.
+ */
 const glass = new THREE.MeshPhysicalMaterial({
-  color: "#e9f2ee", metalness: 0, roughness: .04, transparent: true, opacity: .12,
-  envMapIntensity: 1.4, specularIntensity: 1, ior: 1.52, side: THREE.DoubleSide, depthWrite: false,
+  color: "#dcebe4", metalness: 0, roughness: .02, transparent: true, opacity: .07,
+  envMapIntensity: 1.2, ior: 1.52, side: THREE.DoubleSide, depthWrite: false,
 });
-
+glass.onBeforeCompile = (shader) => {
+  shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
+    vec3 mirrored = totalSpecular;
+    #ifdef USE_CLEARCOAT
+      mirrored += clearcoatSpecularDirect + clearcoatSpecularIndirect;
+    #endif
+    float glint = clamp( max( mirrored.r, max( mirrored.g, mirrored.b ) ), 0.0, 1.0 );
+    float facing = abs( dot( normalize( vViewPosition ), normal ) );
+    diffuseColor.a = clamp( opacity + 0.9 * pow( 1.0 - facing, 4.0 ) + glint * 0.6, 0.0, 0.92 );
+    #include <opaque_fragment>`);
+};
 /** Steel-framed arched window: outer frame, two mullions, transoms and the glazing. */
 function ArchedWindow({ x }: { x: number }) {
   const r = WIN.w / 2, spring = WIN.sill + WIN.h - r;
@@ -159,14 +174,22 @@ function LinearPendant({ x }: { x: number }) {
   );
 }
 /** Spot on a ceiling track: a small black cylinder aimed at `target`, warm and narrow. */
-function TrackSpot({ at, target }: { at: [number, number, number]; target: [number, number, number] }) {
+function TrackSpot({ at, target, shadow = false }: { at: [number, number, number]; target: [number, number, number]; shadow?: boolean }) {
   const { light, quaternion } = useMemo(() => {
-    const light = new THREE.SpotLight("#ffd9ad", 26, 12, .32, .75, 2);
+    const light = new THREE.SpotLight("#ffdcb4", shadow ? 260 : 34, 16, shadow ? .31 : .36, .8, 2);
+    if (shadow) {
+      light.castShadow = true;
+      light.shadow.mapSize.set(2048, 2048);
+      Object.assign(light.shadow.camera, { near: 1.5, far: 8 });
+      light.shadow.bias = -.0004;
+      light.shadow.normalBias = .01;
+      light.shadow.radius = 6;
+    }
     light.position.set(...at);
     light.target.position.set(...target);
     const dir = new THREE.Vector3(...target).sub(new THREE.Vector3(...at)).normalize();
     return { light, quaternion: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir) };
-  }, [at, target]);
+  }, [at, target, shadow]);
   return (
     <group>
       <primitive object={light} />
@@ -179,6 +202,8 @@ function TrackSpot({ at, target }: { at: [number, number, number]; target: [numb
   );
 }
 /** The room's artificial light: two linear pendants and a short track of spots on the work. */
+/** The key spot, on the truss nearest the entrance: low enough an angle to throw the robot's and tower's shadows across the floor. */
+const SPOT_AT: [number, number, number] = [3.1, WALL_H - .42, 4], SPOT_ON: [number, number, number] = [.45, .35, .15];
 function GalleryLights() {
   const trackY = WALL_H - .3;
   return (
@@ -187,7 +212,7 @@ function GalleryLights() {
       <LinearPendant x={2.2} />
       <mesh position={[0, trackY + .03, 1]} material={blackAluminium}><boxGeometry args={[4.2, .035, .035]} /></mesh>
       <TrackSpot at={[-1.4, trackY, 1]} target={[0, .6, 0]} />
-      <TrackSpot at={[.4, trackY, 1]} target={[1.2, .5, 0]} />
+      <TrackSpot at={SPOT_AT} target={SPOT_ON} shadow />
       <TrackSpot at={[1.8, trackY, 1]} target={[.9, 0, .7]} />
     </group>
   );
@@ -203,16 +228,45 @@ function Beam({ a, b, size = .09 }: { a: [number, number, number]; b: [number, n
   );
 }
 
+/** Metres of floor covered by one tile of the cement maps. */
+const CEMENT_TILE = 5.2;
 /**
- * A 14 m square exhibition hall in a Paris courtyard building: polished concrete slab,
+ * The floor: one pour of matte cement with worn, pitted patches. The tile is laid twice, the second
+ * time turned and at another scale, so it never visibly repeats across the hall.
+ */
+function useCement() {
+  const [map, surface] = useTexture([`${import.meta.env.BASE_URL}textures/cement-color.webp`, `${import.meta.env.BASE_URL}textures/cement-normal-rough.webp`]) as [THREE.Texture, THREE.Texture];
+  return useMemo(() => {
+    map.colorSpace = THREE.SRGBColorSpace;
+    for (const texture of [map, surface]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.setScalar(2 * HALL / CEMENT_TILE); texture.anisotropy = 16; }
+    const material = new THREE.MeshStandardMaterial({ map, normalMap: surface, normalScale: new THREE.Vector2(.55, .55), roughness: 1, metalness: 0, color: "#b3aea5" });
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <map_fragment>", `
+          vec2 turned = mat2( 0.788, 0.616, -0.616, 0.788 ) * vMapUv * 0.37 + 0.31;
+          vec3 near = texture2D( map, vMapUv ).rgb, wide = texture2D( map, turned ).rgb;
+          diffuseColor.rgb *= near * mix( vec3( 1.0 ), wide / 0.30, 0.75 );`)
+        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = roughness * texture2D( normalMap, vNormalMapUv ).b;")
+        // Blue carries roughness, so the normal's height is rebuilt from the other two channels.
+        .replace("#include <normal_fragment_maps>", `
+          vec3 mapN; mapN.xy = ( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0 ) * normalScale;
+          mapN.z = sqrt( max( 0.0, 1.0 - dot( mapN.xy, mapN.xy ) ) );
+          normal = normalize( tbn * mapN );`);
+    };
+    return material;
+  }, [map, surface]);
+}
+/**
+ * A 14 m square exhibition hall in a Paris courtyard building: matte cement slab,
  * plastered walls with arched steel windows on every side, and a pitched timber roof on
  * steel trusses with a long skylight down each slope.
  */
 export default function GalleryRoom() {
-  const floor = useMemo(() => concreteMaps(1536, 2), []);
+  useMemo(() => { glass.normalMap ??= oldGlassNormal(); glass.normalScale.set(.05, .05); }, []);
+  const floor = useCement();
   const walls = useMemo(() => {
     const plaster = plasterMaps(512, .35);
-    const material = new THREE.MeshStandardMaterial({ ...plaster, color: "#f2f0ea", roughness: 1 });
+    const material = new THREE.MeshStandardMaterial({ ...plaster, normalScale: new THREE.Vector2(.3, .3), color: "#efece4", roughness: 1 });
     return { material, long: wallGeometry(2 * HALL + 2 * WALL_T, WINDOWS), front: wallGeometry(2 * HALL + 2 * WALL_T, ENTRANCE), gable: gableGeometry() };
   }, []);
   const timber = useMemo(() => {
@@ -229,9 +283,8 @@ export default function GalleryRoom() {
   const roofStrips: [number, number, boolean][] = [[0, 1.6, false], [1.6, 3.8, true], [3.8, run, false]];
   return (
     <group>
-      <mesh rotation-x={-Math.PI / 2} receiveShadow>
+      <mesh rotation-x={-Math.PI / 2} receiveShadow material={floor}>
         <planeGeometry args={[2 * HALL, 2 * HALL]} />
-        <meshStandardMaterial {...floor} color="#cfccc5" envMapIntensity={.35} />
       </mesh>
       {/* Skirting shadow line where the slab meets the walls. */}
       <Wall position={[-HALL - WALL_T / 2, 0, 0]} rotation={Math.PI / 2} wall={walls.long} plaster={walls.material} />

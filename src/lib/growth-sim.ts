@@ -64,13 +64,11 @@ export type RigProfile = {
   linkLengths:{ a1ToA2:number; a2ToA3:number; a3ToA5:number; a5ToTool:number };
 };
 export type RigBonePositions = { track:Vec; a1:Vec; a2:Vec; a3:Vec; a5:Vec; tool:Vec };
-/** Gold bars are solid metal rigid bodies: gold density, high metal-on-metal friction, a dull clink. */
-export const GOLD_DENSITY = 19300;
+/** Gold bars are solid metal rigid bodies: heavy, high metal-on-metal friction, a dull clink. */
 /** The stamped top face of the tapered bar (the bottom is BAR.L x BAR.W). */
 export const BAR_TOP = { L: .130, W: .0481 };
-/** Volume of the tapered bar (323 cm3, as measured on the artwork's mesh) and its mass: 6.23 kg of solid gold. */
-export const BAR_VOLUME = 322.8e-6;
-export const BAR_MASS = BAR_VOLUME * GOLD_DENSITY;
+/** Mass of one bar, kg: the artists' figure (solid gold of this size would be 6.2 kg). */
+export const BAR_MASS = 12;
 /** Rated payload of the KR 16 R2010, kg: a bar and the gripper stay well inside it. */
 export const ROBOT_PAYLOAD = 16;
 export const BAR_RESTITUTION = .02;
@@ -83,11 +81,9 @@ export type Bar = { p:Vec; yaw:number; pitch:number; roll:number; visible:boolea
   rights?:number;
   /** No clear floor or hand pose to turn it over: it may be squared in the jaws as a last resort. */
   stuck?:boolean };
-export type Bounds={min:Vec;max:Vec};
 export type Dynamics = { reset:()=>void; step:(s:Sim,dt:number)=>boolean; settled:()=>boolean; chooseRemoval?:(s:Sim,candidates:number[],routes?:{index:number;side:number}[])=>number|undefined;
   /** Incremental push probe of one bar; each next() advances a few physics steps. */
-  probe?:(s:Sim,index:number,side:number)=>Generator<void,{index:number;stable:boolean;motion:number}|undefined,void>; /** Arm links clear of a box given in `frame` (a yaw about a floor point; the world by default). */
-  armClear?:(tool:Vec,yaw:number,box:Bounds,rig?:RigProfile,tilt?:number,frame?:{x:number;z:number;yaw:number})=>boolean };
+  probe?:(s:Sim,index:number,side:number)=>Generator<void,{index:number;stable:boolean;motion:number}|undefined,void>; };
 export type Sim = {
   t:number; phase:'settle'|'build'|'remove'|'collapse'|'rest'; phaseT:number;
   placed:number; bars:Bar[]; plan:Placement[]; carry:boolean; tool:Vec; toolYaw:number;
@@ -307,7 +303,7 @@ const WRIST_SPEEDUP=1.5;
  * fixed once per cycle in `times`, so later changes to the keys never make the arm skip.
  */
 /** Joint end points of each point-to-point move, fixed when the move starts (keyed by its cycle's times). */
-const ptpEnds=new WeakMap<number[],{a:Joints;b:Joints}[]>();
+const ptpEnds=new WeakMap<number[],JointPath[]>();
 const wrapNear=(angle:number,ref:number)=>ref+wrap(angle-ref);
 /**
  * Point-to-point move time: every axis turns at a steady rate from start to end, the slowest
@@ -319,10 +315,110 @@ function ptpTime(a:Joints,b:Joints,pace:Pace,rig:RigProfile):number {
   // The tool tip still respects the pace's speed along the curved path it actually takes.
   let length=0,last=forwardKinematics(a,rig).p;
   for(let n=1;n<=16;n++){const p=forwardKinematics(lerpJoints(a,b,n/16),rig).p;length+=Math.hypot(p[0]-last[0],p[1]-last[1],p[2]-last[2]);last=p;}
-  return Math.max(pace.min,PEAK*Math.max(main,wristAxes)/pace.w,PEAK*length/pace.v);
+  return Math.max(PEAK*Math.max(main,wristAxes)/pace.w,PEAK*length/pace.v,.05);
 }
 const lerpJoints=(a:Joints,b:Joints,u:number):Joints=>({yaw:mix(a.yaw,b.yaw,u),shoulder:mix(a.shoulder,b.shoulder,u),elbow:mix(a.elbow,b.elbow,u),
   forearm:mix(a.forearm,b.forearm,u),wrist:mix(a.wrist,b.wrist,u),roll:mix(a.roll,b.roll,u)});
+/** A joint move through waypoints: `at` is the share of the time at which each is passed. */
+type JointPath={points:Joints[];at:number[];time:number};
+function jointPath(points:Joints[],pace:Pace,rig:RigProfile):JointPath {
+  const legs=points.slice(1).map((b,i)=>ptpTime(points[i]!,b,pace,rig)),time=legs.reduce((a,b)=>a+b,0);let t=0;
+  return {points,at:[0,...legs.map(l=>(t+=l)/time)],time};
+}
+/** Joints a fraction `u` along a path, corners rounded so the arm flows through its waypoints. */
+function alongPath(path:JointPath,u:number):Joints {
+  const at=(v:number)=>{let i=1;while(i<path.at.length-1&&v>path.at[i]!)i++;const a=path.at[i-1]!,b=path.at[i]!;return lerpJoints(path.points[i-1]!,path.points[i]!,Math.min(1,(v-a)/(b-a||1)));};
+  if(path.points.length===2)return at(u);
+  const w=Math.min(u,1-u,.08),n=8;let sum=at(u-w);
+  for(let k=1;k<=n;k++)sum=lerpJoints(sum,at(u-w+2*w*k/n),1/(k+1));
+  return sum;
+}
+type Capsule=[link:'A2'|'A3'|'A4'|'A5'|'A6',from:Vec,to:Vec,radius:number];
+/**
+ * The arm's real outline, measured on the KUKA model at rest in the solver frame. The upper arm
+ * runs 20 cm beside the arm's centre line and the wrist motors stick out behind the elbow, so
+ * a stick figure through the joints would pass clear where the machine does not.
+ */
+const ARM:Capsule[]=[
+  ['A2',[.19,.52,-.15],[.2,1.5,-.15],.08],
+  ['A3',[-.02,1.64,0],[0,1.65,-.5],.08],['A3',[-.02,1.55,-.2],[-.02,1.55,-.36],.15],
+  ['A4',[0,1.65,-.45],[0,1.65,-1.02],.07],
+  ['A5',[-.07,1.65,-1.02],[.03,1.65,-1.02],.075],['A5',[0,1.65,-1.02],[0,1.65,-1.13],.08],
+  ['A6',[0,1.65,-1.13],[0,1.65,-1.31],.05],
+];
+/** World position of a point on a link, given at rest. */
+function linkPoint(link:Capsule[0],p:Vec,q:Joints,rig:RigProfile):Vec {
+  const W=rig.wrist;let v=p;
+  if(link==='A5'||link==='A6')v=plus(rx(minus(v,W),q.wrist),W);
+  if(link!=='A2'&&link!=='A3')v=plus(rz(minus(v,W),-q.forearm),W);
+  if(link!=='A2')v=plus(rx(minus(v,rig.elbow),q.elbow),rig.elbow);
+  v=plus(rx(minus(v,rig.shoulder),q.shoulder),rig.shoulder);
+  v=plus(ry(minus(v,rig.yaw),q.yaw),rig.yaw);
+  return [ROBOT_BASE.x+v[0]*ROBOT_SCALE,ROBOT_BASE.y+v[1]*ROBOT_SCALE,ROBOT_BASE.z+v[2]*ROBOT_SCALE];
+}
+/** Top of the standing tower, leaving out the bar in hand. */
+const towerTop=(s:Sim)=>s.bars.reduce((top,b,i)=>b.inTower&&i!==s.active?Math.max(top,b.p[1]+BAR.H/2):top,0);
+/**
+ * How far the arm (and a bar it holds, as points in the hand's frame) reaches into the tower,
+ * taken as a solid column up to `top`: 0 when clear. The fingers are left out: they work inside it.
+ */
+export function armInTower(tower:{x:number;z:number},top:number,q:Joints,rig:RigProfile=RIG,load:Vec[]=[],margin=.006):number {
+  if(top<=0)return 0;
+  const yaw=towerYaw(tower),c=Math.cos(yaw),sn=Math.sin(yaw);let depth=0;
+  const test=(p:Vec,r:number)=>{
+    const dx=p[0]-tower.x,dz=p[2]-tower.z,gap=[Math.abs(dx*c-dz*sn)-TOWER_HALF,Math.abs(dx*sn+dz*c)-TOWER_HALF,p[1]-top];
+    const outside=Math.hypot(...gap.map(g=>Math.max(0,g))),d=outside>0?outside:Math.max(...gap);
+    depth=Math.max(depth,r+margin-d);
+  };
+  for(const [link,a,b,r] of ARM){
+    const p=linkPoint(link,a,q,rig),e=linkPoint(link,b,q,rig),n=Math.ceil(Math.hypot(...minus(e,p))/.06);
+    for(let i=0;i<=n;i++)test(plus(scale(p,1-i/n),scale(e,i/n)),r);
+  }
+  if(load.length){const f=forwardKinematics(q,rig),T=qFromAxes(f.j,scale(f.t,-1),cross(f.j,scale(f.t,-1)));for(const l of load)test(plus(f.p,qRot(T,l)),.03);}
+  return depth;
+}
+/** Points along the bar in hand, in the hand's frame. */
+function heldPoints(s:Sim):Vec[] {
+  const b=s.bars[s.active];if(!b||!s.carry)return [];
+  const inv=qConj(toolQuat(s.toolYaw,s.toolTilt,s.toolRoll)),c=minus(b.p,s.tool),{L}=barAxes(b);
+  return [-.055,0,.055].map(d=>qRot(inv,plus(c,scale(L,d))));
+}
+/** Radius at which the hand passes between the robot and its tower, a held bar across the way. */
+const TUCK=.735;
+/**
+ * A joint move that keeps the arm out of the standing tower. Straight if it can; otherwise up
+ * and over it, or tucked in close to the robot, past the tower's near side.
+ */
+function clearPath(s:Sim,a:Joints,b:Joints,pace:Pace):JointPath {
+  const rig=s.rig,top=towerTop(s),load=heldPoints(s);
+  const direct=jointPath([a,b],pace,rig);if(!top)return direct;
+  // Judge a path by its samples inside the tower; the ends are where the work is, so not theirs.
+  const inside=(path:JointPath)=>{let n=0;for(let i=1;i<40;i++)if(armInTower(s.tower,top,alongPath(path,i/40),rig,load)>0)n++;return n;};
+  let best=direct,hits=inside(direct);if(!hits)return best;
+  const pose=(from:Joints,radius:number|undefined,y:number):Joints|undefined=>{
+    const p=forwardKinematics(from,rig).p,dx=p[0]-ROBOT_BASE.x,dz=p[2]-ROBOT_BASE.z,r=Math.hypot(dx,dz)||1,k=(radius??r)/r;
+    const at:Vec=[ROBOT_BASE.x+dx*k,y,ROBOT_BASE.z+dz*k];if(!canReachPose(at,0,0,rig))return undefined;
+    // Jaws along the radius: the bar they hold then lies across it, clear of robot and tower.
+    const face=yawOf([dx/r,0,dz/r]);let pick:Joints|undefined,turnBy=Infinity;
+    for(const yaw of [face,face+Math.PI]){
+      const q=solveIK(at,yaw,rig),w={...q,yaw:wrapNear(q.yaw,from.yaw),forearm:wrapNear(q.forearm,from.forearm),roll:wrapNear(q.roll,from.roll)},d=Math.abs(w.roll-from.roll)+Math.abs(w.forearm-from.forearm);
+      if(d<turnBy){turnBy=d;pick=w;}
+    }
+    return pick;
+  };
+  const y=(q:Joints)=>forwardKinematics(q,rig).p[1],mid=(v:number)=>Math.min(1.45,Math.max(.55,v));
+  const over=top+.34,upA=pose(a,undefined,Math.max(over,y(a))),upB=pose(b,undefined,Math.max(over,y(b)));
+  const inA=pose(a,TUCK,mid(y(a))),inB=pose(b,TUCK,mid(y(b))),highA=pose(a,TUCK,mid(top+.2)),highB=pose(b,TUCK,mid(top+.2));
+  for(const way of [[upA],[upB],[upA,upB],[inA],[inB],[inA,inB],[highA,inB],[inA,highB],[highA,highB],[upA,inB],[inA,upB],[upA,highA,inB],[inA,highB,upB]]){
+    if(way.some(q=>!q))continue;
+    const points=[a];
+    for(const q of [...way as Joints[],b]){const l=points.at(-1)!;points.push({...q,yaw:wrapNear(q.yaw,l.yaw),forearm:wrapNear(q.forearm,l.forearm),roll:wrapNear(q.roll,l.roll)});}
+    const path=jointPath(points,pace,rig),n=inside(path);
+    if(n<hits||n===hits&&path.time<best.time){best=path;hits=n;}
+    if(!hits&&best.points.length<=3)break;
+  }
+  return best;
+}
 function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;done:boolean} {
   let start=0;
   const ends=ptpEnds.get(times)??[];ptpEnds.set(times,ends);
@@ -334,14 +430,14 @@ function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;
         // wrist branch and ends on the bent-down one, so no axis ever spins through the singularity.
         const ja=solveIK(a.p,a.yaw,s.rig,a.tilt,s.joints,a.roll??0),free=solveIK(b.p,b.yaw,s.rig,b.tilt,undefined,b.roll??0);
         const jb={...free,yaw:wrapNear(free.yaw,ja.yaw),forearm:wrapNear(free.forearm,ja.forearm),roll:wrapNear(free.roll,ja.roll)};
-        ends[i]={a:ja,b:jb};times[i]=ptpTime(ja,jb,b.pace,s.rig);
+        ends[i]=clearPath(s,ja,jb,b.pace);times[i]=Math.max(b.pace.min,ends[i]!.time);
       }else times[i]=segmentTime(a,b,s.rig);
     }
     const duration=times[i]!;
     if(t<start+duration||last){
       const u=smooth((t-start)/duration),end=ends[i];
       if(end){
-        const q=lerpJoints(end.a,end.b,u);
+        const q=alongPath(end,u);
         const f=forwardKinematics(q,s.rig),o=exactToolAngles(f.t,f.j,s.toolYaw);
         s.tool=f.p;s.toolYaw=o.yaw;s.toolTilt=o.tilt;s.toolRoll=o.roll;s.joints=q;
       }else{
@@ -427,19 +523,21 @@ export const yawOf=(d:Vec)=>Math.atan2(-d[2],d[0]);
 export const toolYawFacing=(d:Vec)=>yawOf(d)-Math.PI/2;
 function stepBuild(s:Sim) {
   if(s.active<0){
-    const candidates=s.bars.flatMap((b,i)=>{
-      if(b.inTower)return [];
-      const g=gripPlan(b,s.toolYaw,s.rig);
-      return g&&canReachPose(g.tool,g.yaw,g.tilt,s.rig)?[i]:[];
-    });
+    const plans=new Map<number,GripPlan>();
+    s.bars.forEach((b,i)=>{if(b.inTower)return;const g=gripPlan(b,s.toolYaw,s.rig);if(g&&canReachPose(g.tool,g.yaw,g.tilt,s.rig))plans.set(i,g);});
+    const candidates=[...plans.keys()];
     // Recover the topmost bar the hand can take without landing on its neighbours, leaving the rest
     // of the pile untouched.
-    candidates.sort((a,b)=>(s.bars[b]?.p[1]??0)-(s.bars[a]?.p[1]??0));
-    let i=candidates[0],grip:GripPlan|undefined;if(i===undefined){s.phase='remove';s.phaseT=0;return;}
-    for(const k of candidates.slice(0,PICK_CHOICES)){
-      const g=gripPlan(s.bars[k]!,s.toolYaw,s.rig,s.bars);
-      if(g&&(!grip||g.overlap<grip.overlap)){grip=g;i=k;}
-      if(grip?.overlap===0)break;
+    // Bars the finished tower will screen from the arm come first, while it is still low.
+    const top=towerTop(s),screened=new Map(candidates.map(i=>[i,pickInTower(s,plans.get(i)!,FULL_HEIGHT)>0]));
+    candidates.sort((a,b)=>Number(screened.get(b))-Number(screened.get(a))||(s.bars[b]?.p[1]??0)-(s.bars[a]?.p[1]??0));
+    let i=candidates[0],grip:GripPlan|undefined,cost=Infinity,tried=0;if(i===undefined){s.phase='remove';s.phaseT=0;return;}
+    for(const k of candidates){
+      const g=gripPlan(s.bars[k]!,s.toolYaw,s.rig,s.bars);if(!g)continue;
+      // Never reach through the tower while any bar can be had without.
+      const c=(pickInTower(s,g,top)>0?100:0)+g.overlap;
+      if(c<cost){cost=c;grip=g;i=k;}
+      if(!cost||++tried>=PICK_CHOICES&&cost<100)break;
     }
     const bar=s.bars[i];if(!bar)return;s.active=i;rememberSource(s,bar);
     if(grip)s.source!.grip=grip;
@@ -480,6 +578,12 @@ function clearPlacement(s:Sim,p:Placement):Placement {
   }
   return shift?{...p,x:p.x+axis[0]*shift,z:p.z+axis[2]*shift}:p;
 }
+/** Height of a finished tower. */
+const FULL_HEIGHT=32*BAR.H;
+/** How far the arm reaches into a tower of height `top` while taking a bar as `g` plans. */
+function pickInTower(s:Sim,g:GripPlan,top:number):number {
+  return Math.max(...[0,NEAR].map(d=>armInTower(s.tower,top,solveIK(plus(g.tool,scale(g.up,d)),g.yaw,s.rig,g.tilt,undefined,g.roll),s.rig)));
+}
 /** Topmost bars considered for each pick, in search of one the hand fits around. */
 const PICK_CHOICES=30;
 /** Distance from a point to a bar's box. */
@@ -491,7 +595,9 @@ function barDistance(b:Bar,axes:{L:Vec;H:Vec;W:Vec},p:Vec):number {
 function handOverlap(bars:Bar[],tool:Vec,pose:{yaw:number;tilt:number;roll:number}):number {
   const {t,j}=toolAxes(pose.yaw,pose.tilt,pose.roll),tip=fingertipDepth(GRIPPER_OPEN_HALF_GAP),spread=GRIPPER_OPEN_HALF_GAP+GRIPPER_FINGER_RADIUS;
   const points:[Vec,number][]=[];
-  for(const d of [tip-GRIPPER_FINGER_RADIUS,0,-.035,-.07])for(const side of [-1,1])points.push([plus(plus(tool,scale(t,d)),scale(j,side*spread)),GRIPPER_FINGER_RADIUS]);
+  for(const d of [tip-GRIPPER_FINGER_RADIUS,0,-.035,-.07])for(const side of [-1,1])
+    // Open, and closed on the bar: a neighbour leaning into the jaws would be squeezed.
+    for(const w of [spread,GRIPPER_CLOSED_HALF_GAP+GRIPPER_FINGER_RADIUS])points.push([plus(plus(tool,scale(t,d)),scale(j,side*w)),GRIPPER_FINGER_RADIUS]);
   for(const d of [.12,.18,.25,.33])points.push([plus(tool,scale(t,-d)),.05]);
   let count=0;
   for(const b of bars){const axes=barAxes(b);if(points.some(([p,r])=>barDistance(b,axes,p)<r+.001))count++;}
@@ -628,7 +734,9 @@ function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
     const others=s.bars.filter(x=>x!==b);let fewest=Infinity;
     for(const spot of dropSpots(s,b)){
       const option=turnPlan(s,spot,canonical,levelYaw,target);if(!option)continue;
-      const overlap=handOverlap(others,option.tool,option);
+      // Clear of the tower at full height too, or the turned bar would be screened behind it later.
+      const blocked=[0,.25].some(d=>armInTower(s.tower,FULL_HEIGHT,solveIK(up(option.tool,d),option.yaw,s.rig,option.tilt,undefined,option.roll),s.rig)>0);
+      const overlap=handOverlap(others,option.tool,option)+(blocked?100:0);
       if(overlap<fewest){fewest=overlap;plan=option;}
       if(!overlap)break;
     }
@@ -688,7 +796,7 @@ function dropSpots(s:Sim,b:Bar):Vec[] {
     // Generous room first, then the shortest carry.
     spots.push({p,score:(clear>=.22?1:0)+Math.min(clear,.4)-Math.hypot(p[0]-b.p[0],p[2]-b.p[2])*.3});
   }
-  return spots.sort((x,y)=>y.score-x.score).slice(0,40).map(x=>x.p);
+  return spots.sort((x,y)=>y.score-x.score).slice(0,120).map(x=>x.p);
 }
 /** Bend of A5 a free move aims for: well clear of the forearm, and of the wrist singularity. */
 const FREE_BEND=-1.25;
@@ -772,13 +880,12 @@ function extractionLegs(s:Sim,b:Bar,side:number,pullTilt:number):[HandPose[],Han
 }
 /** Walk a leg and check every hand pose on it is reachable with the arm outside the standing tower. */
 function* clearLeg(s:Sim,leg:HandPose[],roof:number):Generator<void,boolean,void> {
-  const box={min:[-TOWER_HALF,0,-TOWER_HALF] as Vec,max:[TOWER_HALF,roof,TOWER_HALF] as Vec},frame={x:s.tower.x,z:s.tower.z,yaw:towerYaw(s.tower)};
   for(let i=0;i<leg.length-1;i++){
     const a=leg[i]!,b=leg[i+1]!,steps=Math.max(1,Math.ceil(Math.hypot(...minus(b.p,a.p))/.04)),yaw=toolYawFacing(a.t);
     for(let n=0;n<=steps;n++){
       if(n%4===0)yield;
       const p=plus(scale(a.p,1-n/steps),scale(b.p,n/steps)),tilt=mix(a.tilt,b.tilt,n/steps);
-      if(!canReachPose(p,yaw,tilt,s.rig)||s.physics?.armClear&&!s.physics.armClear(p,yaw,box,s.rig,tilt,frame))return false;
+      if(!canReachPose(p,yaw,tilt,s.rig)||armInTower(s.tower,roof,solveIK(p,yaw,s.rig,tilt),s.rig)>0)return false;
     }
   }
   return true;
@@ -924,7 +1031,9 @@ function placementToolY(s:Sim,p:Placement,exclude?:Bar):number {
 }
 export function chooseNextTower(s:Sim):{x:number;z:number} {
   // Anywhere round the robot at the working radius: take the spot with the fewest bars about.
-  const candidates=Array.from({length:16},(_,i)=>({x:ROBOT_BASE.x+Math.cos(i*Math.PI/8)*TOWER_RADIUS,z:ROBOT_BASE.z+Math.sin(i*Math.PI/8)*TOWER_RADIUS}));
+  const candidates=Array.from({length:16},(_,i)=>({x:ROBOT_BASE.x+Math.cos(i*Math.PI/8)*TOWER_RADIUS,z:ROBOT_BASE.z+Math.sin(i*Math.PI/8)*TOWER_RADIUS}))
+    // Never on the robot's supply cables, which leave its back for the wall.
+    .filter(p=>p.z<0||Math.abs(p.x)>.3);
   return candidates.filter(p=>Math.hypot(p.x-s.tower.x,p.z-s.tower.z)>.3)
     .sort((a,b)=>clearance(b,s)-clearance(a,s))[0]??{...TOWER};
 }

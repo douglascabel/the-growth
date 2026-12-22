@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BAR } from './growth-sim';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { BAR, BAR_TOP } from './growth-sim';
 
 // Supplied STL: +X length, +Y embossed top, +Z width. Do not rotate X.
 export function normalizeLingot(source:THREE.BufferGeometry,preserveNormals=false) {
@@ -12,6 +13,21 @@ export function normalizeLingot(source:THREE.BufferGeometry,preserveNormals=fals
   // Preserve precomputed normals for dense GLB meshes; rebuild OBJ/fallback normals with crisp bar edges.
   if(preserveNormals&&g.getAttribute('normal'))return g;
   g.deleteAttribute('normal');return toCreasedNormals(mergeVertices(g,1e-6),Math.PI/3);
+}
+/**
+ * The displayed bar: a rounded box tapered to the artwork's proportions, with exact normals.
+ * Its faces are truly flat, so polished gold mirrors the room cleanly; the decimated scan it
+ * replaces was very slightly crumpled, which gold shows as jagged dark facets.
+ */
+export function lingotGeometry(radius=.0032):THREE.BufferGeometry {
+  const g=new RoundedBoxGeometry(BAR.L,BAR.H,BAR.W,5,radius),p=g.getAttribute('position'),n=g.getAttribute('normal');
+  // Length and width shrink linearly with height; normals follow by the inverse transpose.
+  const kx=(BAR_TOP.L/BAR.L-1)/BAR.H,kz=(BAR_TOP.W/BAR.W-1)/BAR.H,v=new THREE.Vector3();
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i),y=p.getY(i),z=p.getZ(i),sx=1+kx*(y+BAR.H/2),sz=1+kz*(y+BAR.H/2),nx=n.getX(i)/sx,nz=n.getZ(i)/sz;
+    p.setXYZ(i,x*sx,y,z*sz);v.set(nx,n.getY(i)-nx*x*kx-nz*z*kz,nz).normalize();n.setXYZ(i,v.x,v.y,v.z);
+  }
+  return g;
 }
 /** Wear textures repeat about every 12 cm. */
 const WEAR_TILE=.12;

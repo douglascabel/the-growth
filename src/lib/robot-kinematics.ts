@@ -42,23 +42,3 @@ export function robotContacts(tool:Vec,toolYaw:number,halfGap=GRIPPER_OPEN_HALF_
     }),
   ];
 }
-/** True when the arm links (not the fingers) stay clear of axis-aligned boxes around the tower. */
-export function armClearMany(tool:Vec,toolYaw:number,boxes:{min:Vec;max:Vec}[],rig:RigProfile=RIG,margin=.01,tilt=0,frame={x:0,z:0,yaw:0}):boolean {
-  const c=Math.cos(frame.yaw),sn=Math.sin(frame.yaw);
-  for(const link of robotContacts(tool,toolYaw,GRIPPER_OPEN_HALF_GAP,rig,tilt).slice(0,4)){
-    const {x,y,z,w}=link.q,d:Vec=[2*(x*y-w*z),1-2*(x*x+z*z),2*(y*z+w*x)];
-    for(let i=0;i<=12;i++){
-      const t=(i/6-1)*link.halfHeight,q=link.p.map((v,j)=>v+(d[j]??0)*t) as Vec;
-      // Into the boxes' frame: undo its yaw about its origin.
-      const dx=q[0]-frame.x,dz=q[2]-frame.z,p:Vec=[dx*c-dz*sn,q[1],dx*sn+dz*c];
-      for(const box of boxes){
-        const gap=Math.hypot(...p.map((v,j)=>Math.max((box.min[j]??0)-v,0,v-(box.max[j]??0))));
-        if(gap<link.radius+margin)return false;
-      }
-    }
-  }
-  return true;
-}
-export function armClear(tool:Vec,toolYaw:number,box:{min:Vec;max:Vec},rig:RigProfile=RIG,margin=.01,tilt=0,frame={x:0,z:0,yaw:0}):boolean {
-  return armClearMany(tool,toolYaw,[box],rig,margin,tilt,frame);
-}

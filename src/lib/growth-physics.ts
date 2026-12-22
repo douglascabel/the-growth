@@ -10,7 +10,7 @@ const IMPACT_BAR=1.8;
 /** A tower bar slower than this (m/s) is steadied; faster, it is falling. */
 const STEADY_SPEED=.25;
 const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
-import { armClear, robotContacts } from './robot-kinematics';
+import { robotContacts } from './robot-kinematics';
 /**
  * Collision groups (membership << 16 | filter). Bars standing in the tower meet only bars and
  * the floor: the robot moves its arm and any held bar along a scripted path, as if with
@@ -90,7 +90,7 @@ export async function createDynamics():Promise<Dynamics> {
     }finally{pulled.free();}
     return {index,stable,motion};
   }
-  return {reset,settled:()=>quietTime>1.5,armClear:(tool,yaw,box,rig,tilt,frame)=>armClear(tool,yaw,box,rig,.005,tilt,frame),probe,chooseRemoval(s,candidates,routes=[]){
+  return {reset,settled:()=>quietTime>1.5,probe,chooseRemoval(s,candidates,routes=[]){
     const scores:{index:number;stable:boolean;motion:number}[]=[];
     for(const index of candidates.slice(0,3)){
       const run=probe(s,index,routes.find(route=>route.index===index)?.side??1);let step=run.next();
@@ -166,9 +166,10 @@ export async function createDynamics():Promise<Dynamics> {
       }
     }
     // While pushing, the fingers touch only the pushed bar. Deconstruction otherwise reaches the
-    // tower only through the held bar; in construction the arm and fingers meet loose bars.
+    // tower only through the held bar; in construction the open hand may nudge loose bars, but closing
+    // jaws or a hand without room would crush them, so those meet nothing.
     robot.forEach((body,index)=>body.collider(0).setCollisionGroups(
-      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'||s.handClear===false?group(ROBOT,0):group(ROBOT,LOOSE)));
+      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'||s.closed||s.handClear===false?group(ROBOT,0):group(ROBOT,LOOSE)));
     const robotStarts=robot.map(body=>({p:body.translation(),q:body.rotation()}));
     // Fixed substeps keep stacking and contact independent of render frame rate. While a bar is
     // falling or tumbling fast, refine them: a heavy bar landing on another at 1/120 s drives it

@@ -56,39 +56,6 @@ function normalMap(height: Float32Array, size: number, strength: number, repeat:
 
 export type SurfaceMaps = { map: THREE.Texture; roughnessMap: THREE.Texture; normalMap: THREE.Texture };
 
-/**
- * Matte cement screed poured in one piece: cloudy grey with soft trowel swirls, fine sand
- * grain, a few pores and faint stains. No joints, no polish.
- */
-export function concreteMaps(size = 1024, repeat = 4): SurfaceMaps {
-  const { fbm, rand } = makeNoise(7);
-  const height = new Float32Array(size * size);
-  const color = canvas(size), rough = canvas(size);
-  const specks: [number, number, number][] = Array.from({ length: 2600 }, () => [rand(), rand(), rand()]);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const u = x / size, v = y / size, i = y * size + x;
-    const cloud = fbm(u, v, 3, 6, .55), swirl = fbm(u + cloud * .15, v - cloud * .1, 12, 3), grain = fbm(u, v, 128, 2);
-    let tone = .62 + (cloud - .5) * .22 + (swirl - .5) * .07 + (grain - .5) * .05;
-    const stain = fbm(u + .3, v + .7, 2, 4);
-    if (stain > .62) tone -= (stain - .62) * .35;
-    height[i] = grain * .5 + swirl * .3;
-    const k = i * 4;
-    color.img.data[k] = Math.min(255, tone * 236); color.img.data[k + 1] = Math.min(255, tone * 233); color.img.data[k + 2] = Math.min(255, tone * 226); color.img.data[k + 3] = 255;
-    // Unsealed cement: matte everywhere, a touch smoother where the trowel burnished it.
-    const r = .86 - (swirl - .5) * .12 + (fbm(u, v, 6, 3) - .5) * .1 + (grain - .5) * .08;
-    rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = Math.max(0, Math.min(255, r * 255)); rough.img.data[k + 3] = 255;
-  }
-  color.g.putImageData(color.img, 0, 0);
-  // Exposed aggregate: tiny light and dark stones.
-  for (const [x, y, t] of specks) {
-    // Sand grains and the odd air pore, low contrast.
-    color.g.fillStyle = t > .5 ? `rgba(205,202,196,${.12 + t * .15})` : `rgba(80,78,74,${.12 + t * .2})`;
-    color.g.beginPath(); color.g.arc(x * size, y * size, .5 + t * .9, 0, Math.PI * 2); color.g.fill();
-  }
-  rough.g.putImageData(rough.img, 0, 0);
-  return { map: texture(color.c, true, repeat), roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, .7, repeat) };
-}
-
 /** Grey asphalt with bitumen sheen and light chippings. */
 export function asphaltMaps(size = 512, repeat = 30): SurfaceMaps {
   const { fbm, rand } = makeNoise(31);
@@ -226,4 +193,11 @@ export function paintMaps(size = 512, repeat = 6): { roughnessMap: THREE.Texture
   }
   rough.g.putImageData(rough.img, 0, 0);
   return { roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, 2.2, repeat) };
+}
+
+/** Slow ripples of drawn window glass, for the panes' reflections. */
+export function oldGlassNormal(size = 256) {
+  const { fbm } = makeNoise(211), height = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) height[y * size + x] = fbm(x / size, y / size, 3, 2) * 18;
+  return normalMap(height, size, 1, 1);
 }

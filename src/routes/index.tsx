@@ -22,7 +22,7 @@ function Index() {
     <main className="relative h-screen w-screen overflow-hidden bg-background">
       <GrowthScene />
       <TitleCard />
-      <p className="pointer-events-none absolute bottom-5 left-6 text-xs text-muted-foreground">
+      <p className="pointer-events-none absolute bottom-5 left-6 text-xs text-white/85 [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]">
         Drag to orbit · scroll or pinch to zoom
       </p>
     </main>
