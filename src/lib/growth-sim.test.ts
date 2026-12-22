@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
+import {TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
@@ -42,21 +42,24 @@ describe('reach-limited sculpture',()=>{
    }
  });
  it('seats the robot on the floor',()=>{expect(ROBOT_BASE.y).toBe(0);});
- it('uses 1:1 scale and lays the scatter inside the floor reach',()=>{expect(ROBOT_SCALE).toBe(1);expect(TOWER.x).toBeCloseTo(1.25,6);
+ it('uses 1:1 scale and lays the scatter inside the floor reach',()=>{expect(ROBOT_SCALE).toBe(1);expect(TOWER.x).toBeCloseTo(TOWER_RADIUS,6);
    const s=createSim();expect(s.bars.every(b=>canReach([b.p[0],BAR.H,b.p[2]])&&Math.hypot(b.p[0]-TOWER.x,b.p[2]-TOWER.z)>.3)).toBe(true);});
  it('covers the floor-level tower with the articulated reach envelope',()=>{
    expect(canReach([TOWER.x, BAR.H/2, TOWER.z])).toBe(true);
    expect(maxToolHeight(TOWER.x,TOWER.z)).toBeGreaterThan(BAR.H);
  });
  it('alternates three parallel bars by 90 degrees',()=>{
-   for(let i=0;i<MAX_BARS;i++){const p=placement(i);expect(p.layer).toBe(Math.floor(i/3));expect(p.slot).toBe(i%3);expect(p.yaw).toBe(Math.floor(i/3)%2?Math.PI/2:0);}
-   expect(placement(0).z).toBeCloseTo(TOWER.z-SLOT,6);expect(placement(2).z).toBeCloseTo(TOWER.z+SLOT,6);
+   for(let i=0;i<MAX_BARS;i++){const p=placement(i);expect(p.layer).toBe(Math.floor(i/3));expect(p.slot).toBe(i%3);expect(p.yaw).toBeCloseTo(Math.PI/4+(Math.floor(i/3)%2?Math.PI/2:0),9);
+     expect(Math.hypot(p.x-TOWER.x,p.z-TOWER.z)).toBeCloseTo(i%3===1?0:SLOT,9);}
+   // Slots lie across the bars, on opposite sides of the tower's centre.
+   for(const l of [0,1]){const a=placement(l*3),b=placement(l*3+2),d=barAxis(a.yaw);expect((b.x-a.x)*d[0]+(b.z-a.z)*d[2]).toBeCloseTo(0,9);expect(Math.hypot(b.x-a.x,b.z-a.z)).toBeCloseTo(2*SLOT,9);}
  });
  it('stops at the last complete reachable layer',()=>{
    expect(LAYERS).toBeGreaterThanOrEqual(25);expect(LAYERS).toBeLessThan(40);
    for(let i=0;i<MAX_BARS;i++){const p=placement(i);expect(canReach([p.x,(p.layer+1)*BAR.H+.02,p.z])).toBe(true);}
-   // The next story fails somewhere along its set-down and push-home hand poses.
-   expect([0,1,2].some(slot=>{const p=placement(MAX_BARS+slot),d=barAxis(p.yaw);return [0,.18,-.18].some(o=>!canReach([p.x+d[0]*o,(p.layer+1)*BAR.H+REACH_CLEARANCE,p.z+d[2]*o]));})).toBe(true);
+   // Either the cap stops it, or the next story fails along its set-down and push-home hand poses.
+   expect(LAYERS).toBeLessThanOrEqual(LAYER_CAP);
+   expect(LAYERS===LAYER_CAP||[0,1,2].some(slot=>{const p=placement(MAX_BARS+slot),d=barAxis(p.yaw);return [0,.18,-.18].some(o=>!canReach([p.x+d[0]*o,(p.layer+1)*BAR.H+REACH_CLEARANCE,p.z+d[2]*o]));})).toBe(true);
  });
  it('only chooses bars below the highest completed layer',()=>{
    const s=built();advance(s,1.6);expect(s.phase).toBe('remove');expect(s.removalHistory).toHaveLength(1);
@@ -94,7 +97,8 @@ describe('reach-limited sculpture',()=>{
      if(s.pushing)pushSide=Math.sign(side);
      if(s.carry&&s.active===index){
        pinched=true;pullSide=Math.sign(side);expect(s.jaw).toBeLessThan(GRIPPER_OPEN_HALF_GAP);expect(Math.cos(bar.yaw-yaw)).toBeCloseTo(1,6);
-       expect(s.toolTilt).toBeCloseTo(Math.PI/2,6);
+       // It may reach down over the end, never from below, with its jaws level across the bar.
+       expect(Math.sin(s.toolTilt)).toBeGreaterThan(.49);expect(axesOf(s.toolYaw,s.toolTilt,s.toolRoll).j[1]).toBeCloseTo(0,6);
      }
    }
    expect(pinched).toBe(true);expect(pushSide).toBe(-pullSide);
@@ -286,7 +290,7 @@ describe('reach-limited sculpture',()=>{
  });
  it('swings round its base between bars on opposite sides instead of reaching across it',()=>{
    // After a collapse the bars lie all round the robot and the next tower may stand on the far side.
-   const s=createSim(()=>.3);s.phase='build';s.tower={x:-.95,z:0};let k=7;const rnd=()=>{k=(k*16807)%2147483647;return k/2147483647;};
+   const s=createSim(()=>.3);s.phase='build';s.tower={x:-TOWER.x,z:0};let k=7;const rnd=()=>{k=(k*16807)%2147483647;return k/2147483647;};
    s.bars.forEach(b=>{const a=rnd()*Math.PI*2,r=1+rnd()*.35,y=rnd()*6;b.p=[Math.cos(a)*r,.02,Math.sin(a)*r];b.q={x:0,y:Math.sin(y/2),z:0,w:Math.cos(y/2)};});
    let closest=9;
    for(let i=0;i<200*60;i++){stepSim(s,1/60);closest=Math.min(closest,Math.hypot(s.tool[0]-ROBOT_BASE.x,s.tool[2]-ROBOT_BASE.z));}
@@ -298,6 +302,41 @@ describe('reach-limited sculpture',()=>{
    stepSim(s,1/60,4);
    expect(steps).toEqual([1/60]);expect(s.phaseT).toBeCloseTo(4/60,9);expect(s.t).toBeCloseTo(1/60,9);
  });
+ it('weighs what the bar would in solid gold, within the robot payload',()=>{
+   expect(BAR_MASS).toBeGreaterThan(6);expect(BAR_MASS).toBeLessThan(6.5);expect(BAR_MASS).toBeLessThan(ROBOT_PAYLOAD/2);
+ });
+ it('pulls bars along both axes of the tower',()=>{
+   let r=5;const s=built();s.random=()=>{r=(Math.imul(r,1664525)+1013904223)>>>0;return r/4294967296;};
+   const pulled=[0,0];
+   for(let i=0;i<400*60&&s.removalHistory.length<9;i++){
+     const was=s.released,layer=s.source?.layer;stepWithHandPush(s);
+     if(!was&&s.released&&layer!==undefined)pulled[layer%2]!++;
+   }
+   expect(pulled[0]).toBeGreaterThanOrEqual(2);expect(pulled[1]).toBeGreaterThanOrEqual(2);
+ },60000);
+ it('never swaps the jaws under a held bar',()=>{
+   // The empty hand may use either jaw; the exact frame may not.
+   for(const roll of [-3,-1.8,-.4,.9,2.2,3.1])for(const tilt of [-1.5,-.3,.7,1.5]){
+     const {t,j}=axesOf(.8,tilt,roll),a=exactToolAngles(t,j,.2),k=axesOf(a.yaw,a.tilt,a.roll).j;
+     expect(j[0]*k[0]+j[1]*k[1]+j[2]*k[2]).toBeCloseTo(1,9);
+   }
+ });
+ it('turns held bars smoothly and never presses bars into the floor',async()=>{
+   // Bars in every awkward pose, round the robot: on edge, upside down, and flat.
+   const s=createSim(()=>.37);s.bars.forEach((b,i)=>{
+     const n=i<12,a=.5+(i%6)*.22,r=i<6?1.05:1.32,y=i*1.3,f=n?[0,Math.PI/2,Math.PI][i%3]!:0,sx=Math.sin(f/2),cx=Math.cos(f/2),sy=Math.sin(y/2),cy=Math.cos(y/2);
+     b.p=n?[Math.cos(a)*r,.035,Math.sin(a)*r]:[-6+(i%10)*.2,.0206,-6+Math.floor(i/10)*.2];b.q={x:cy*sx,y:sy*cx,z:-sy*sx,w:cy*cx};b.yaw=y;});
+   s.physics=await createDynamics();let last:{i:number;q:NonNullable<(typeof s.bars)[0]['q']>}|undefined,turn=0,sunk=0;
+   for(let i=0;i<420*60&&s.placed<8;i++){
+     stepSim(s,1/60);const b=s.bars[s.active];
+     if(b?.q&&s.carry){if(last?.i===s.active)turn=Math.max(turn,2*Math.acos(Math.min(1,Math.abs(b.q.x*last.q.x+b.q.y*last.q.y+b.q.z*last.q.z+b.q.w*last.q.w))));last={i:s.active,q:{...b.q}};}else last=undefined;
+     // Lowest point of each bar's tapered body; the first second is the scatter settling.
+     if(s.t>1)for(const x of s.bars.slice(0,12))for(const c of [-1,1])for(const d of [-1,1])for(const e of [-1,1])
+       sunk=Math.min(sunk,x.p[1]+qRot(x.q!,[c*(d>0?.064:.0763),d*.0205,e*(d>0?.0237:.0306)])[1]);
+   }
+   expect(s.placed).toBeGreaterThanOrEqual(8);expect(turn*180/Math.PI).toBeLessThan(6);expect(sunk).toBeGreaterThan(-.004);
+   expect(s.bars.filter(b=>b.inTower).every(b=>barAxes(b).H[1]>.99)).toBe(true);
+ },90000);
  it('keeps deconstructing what still stands after a partial fall',()=>{
    const s=built();
    // The top ten stories slid off; everything below is still square on its slot.

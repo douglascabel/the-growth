@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import GrowthScene from "@/components/GrowthScene";
+import TitleCard from "@/components/TitleCard";
 
 export const Route = createFileRoute("/")({
   ssr: false,
@@ -20,10 +21,7 @@ function Index() {
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-background">
       <GrowthScene />
-      <div className="pointer-events-none absolute left-6 top-6 text-foreground">
-        <h1 className="font-serif text-3xl tracking-tight">The Growth</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Filipe Vilas-Boas &amp; Douglas Cabel</p>
-      </div>
+      <TitleCard />
       <p className="pointer-events-none absolute bottom-5 left-6 text-xs text-muted-foreground">
         Drag to orbit · scroll or pinch to zoom
       </p>

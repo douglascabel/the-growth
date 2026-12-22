@@ -1,10 +1,16 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_RESTITUTION, CONCRETE_FRICTION, CONCRETE_RESTITUTION, GOLD_DENSITY, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
+import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
 const PROBE_ITERATIONS=24;
+/** Contacts are predicted this far ahead (m), so a bar landing at 5 m/s is stopped at the slab, not inside it. */
+const SOFT_CCD=.03;
 /** Bar speed (m/s) above which the world steps at 1/240 s. */
 const FAST_BAR=.6;
+/** ...and above which it steps at 1/480 s: 6 kg about to land on another bar. */
+const IMPACT_BAR=1.8;
+/** A tower bar slower than this (m/s) is steadied; faster, it is falling. */
+const STEADY_SPEED=.25;
 const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
-import { armClear, armClearMany, robotContacts } from './robot-kinematics';
+import { armClear, robotContacts } from './robot-kinematics';
 /**
  * Collision groups (membership << 16 | filter). Bars standing in the tower meet only bars and
  * the floor: the robot moves its arm and any held bar along a scripted path, as if with
@@ -13,12 +19,29 @@ import { armClear, armClearMany, robotContacts } from './robot-kinematics';
  */
 const LOOSE=0x0001,SELECTED=0x0002,ROBOT=0x0004,TOWER=0x0008;
 const group=(member:number,filter:number)=>(member<<16)|filter;
+/** Corners of the real tapered bar, scaled like the stacking cuboid. */
+const TAPER=new Float32Array([1,-1].flatMap(y=>[1,-1].flatMap(x=>[1,-1].flatMap(z=>{
+  const L=y>0?BAR_TOP.L*BAR_CONTACT.L/BAR.L:BAR_CONTACT.L,W=y>0?BAR_TOP.W*BAR_CONTACT.W/BAR.W:BAR_CONTACT.W;
+  return [x*L/2,y*BAR_CONTACT.H/2,z*W/2];
+}))));
+/**
+ * Contact shape. In the tower a bar is a full cuboid: the taper leaves the outer cross bars
+ * balanced on the edge of the ones below, which no three-bar pattern survives. Loose, it is the
+ * real tapered bar, so it comes to rest on its slanted flanks as the artwork shows it.
+ */
+const shapeOf=(loose:boolean)=>{
+  const cuboid=RAPIER.ColliderDesc.cuboid(BAR_CONTACT.L/2,BAR_CONTACT.H/2,BAR_CONTACT.W/2);
+  return ((loose?RAPIER.ColliderDesc.convexHull(TAPER):null)??cuboid).setMass(BAR_MASS).setFriction(BAR_FRICTION)
+    .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min).setRestitution(BAR_RESTITUTION);
+};
 let ready:Promise<void>|undefined;
-export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
+export async function createDynamics():Promise<Dynamics> {
   ready??=RAPIER.init();await ready;
   let world:RAPIER.World;
   let bodies=new Map<number,RAPIER.RigidBody>();
-  let quietTime=0,fast=false;
+  /** Bars currently wearing their real tapered shape. */
+  const tapered=new Set<number>();
+  let quietTime=0,top=0;
   let robot:RAPIER.RigidBody[]=[];
   const reset=()=>{
     world?.free();world=new RAPIER.World({x:0,y:-9.81,z:0});
@@ -27,7 +50,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     world.integrationParameters.lengthUnit=.1;
     world.integrationParameters.normalizedAllowedLinearError=.0005;
     world.integrationParameters.normalizedPredictionDistance=.01;
-    bodies=new Map();quietTime=0;robot=[];
+    bodies=new Map();tapered.clear();quietTime=0;robot=[];
     // Polished concrete: metal skids a little and gives a dull, short bounce.
     world.createCollider(RAPIER.ColliderDesc.cuboid(20,.1,20).setTranslation(0,-.1,0).setFriction(CONCRETE_FRICTION).setRestitution(CONCRETE_RESTITUTION).setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max));
   };reset();
@@ -67,7 +90,7 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     }finally{pulled.free();}
     return {index,stable,motion};
   }
-  return {reset,settled:()=>quietTime>1.5,armClear:(tool,yaw,box,rig,tilt)=>armClear(tool,yaw,box,rig,.01,tilt),armClearMany:(tool,yaw,boxes,rig,tilt)=>armClearMany(tool,yaw,boxes,rig,.01,tilt),probe,chooseRemoval(s,candidates,routes=[]){
+  return {reset,settled:()=>quietTime>1.5,armClear:(tool,yaw,box,rig,tilt,frame)=>armClear(tool,yaw,box,rig,.005,tilt,frame),probe,chooseRemoval(s,candidates,routes=[]){
     const scores:{index:number;stable:boolean;motion:number}[]=[];
     for(const index of candidates.slice(0,3)){
       const run=probe(s,index,routes.find(route=>route.index===index)?.side??1);let step=run.next();
@@ -88,12 +111,17 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       if(body&&!(s.active===i&&s.carry)&&body.bodyType()===RAPIER.RigidBodyType.KinematicPositionBased){world.removeRigidBody(body);bodies.delete(i);body=undefined;}
       if(!body){
         body=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...b.p).setRotation(b.q??{x:0,y:Math.sin(b.yaw/2),z:0,w:Math.cos(b.yaw/2)}).setLinearDamping(.85).setAngularDamping(1.2).setCcdEnabled(true));
-        // Uniform, nearly full-size contact hulls keep each three-bar story level.
-        const collider=RAPIER.ColliderDesc.cuboid(BAR_CONTACT.L/2,BAR_CONTACT.H/2,BAR_CONTACT.W/2);
-        world.createCollider(collider.setDensity(GOLD_DENSITY).setFriction(BAR_FRICTION).setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min).setRestitution(BAR_RESTITUTION),body);bodies.set(i,body);
+        world.createCollider(shapeOf(!b.inTower),body);bodies.set(i,body);
+        if(b.inTower)tapered.delete(i);else tapered.add(i);
+      }else if(tapered.has(i)===b.inTower){
+        world.removeCollider(body.collider(0),false);world.createCollider(shapeOf(!b.inTower),body);
+        if(b.inTower)tapered.delete(i);else tapered.add(i);
       }
-      // Damping only steadies the standing stack; a loose metal bar falls and tumbles freely.
-      const damping=b.inTower?TOWER_DAMPING:FREE_DAMPING;
+      const look=b.inTower?0:SOFT_CCD;if(body.softCcdPrediction()!==look)body.setSoftCcdPrediction(look);
+      // Damping only steadies the standing stack. Anything really moving, loose or falling with the
+      // tower, is in free flight: heavy metal does not float down.
+      const drift=body.linvel(),still=Math.hypot(drift.x,drift.y,drift.z)<STEADY_SPEED;
+      const damping=b.inTower&&still?TOWER_DAMPING:FREE_DAMPING;
       if(body.linearDamping()!==damping.linear){body.setLinearDamping(damping.linear);body.setAngularDamping(damping.angular);}
       const kick=s.releaseKick;
       if(kick?.index===i&&body.bodyType()===RAPIER.RigidBodyType.Dynamic){
@@ -124,9 +152,8 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
         :s.carry?group(SELECTED,LOOSE):group(SELECTED,LOOSE|ROBOT|TOWER);
       body.collider(0).setCollisionGroups(groups);
       // The selected bar slides alone while pushed home, and through a careful extraction
-      // until it is let go; at rest it grips like every other bar. Tipped off its side, it
-      // keeps its grip on the floor so it rolls over its edge instead of skating away.
-      const sliding=selected&&(s.pushing&&!s.toppling||s.carry||s.phase==='remove'&&!s.released);
+      // until it is let go; at rest it grips like every other bar.
+      const sliding=selected&&(s.pushing||s.carry||s.phase==='remove'&&!s.released);
       body.collider(0).setFriction(sliding?SLIDE_FRICTION:BAR_FRICTION);
     }
     const contacts=robotContacts(s.tool,s.toolYaw,s.jaw,s.rig,s.toolTilt,s.toolRoll);
@@ -141,12 +168,12 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
     // While pushing, the fingers touch only the pushed bar. Deconstruction otherwise reaches the
     // tower only through the held bar; in construction the arm and fingers meet loose bars.
     robot.forEach((body,index)=>body.collider(0).setCollisionGroups(
-      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'?group(ROBOT,0):group(ROBOT,LOOSE)));
+      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'||s.handClear===false?group(ROBOT,0):group(ROBOT,LOOSE)));
     const robotStarts=robot.map(body=>({p:body.translation(),q:body.rotation()}));
     // Fixed substeps keep stacking and contact independent of render frame rate. While a bar is
-    // falling or tumbling fast, halve them: a heavy bar landing on another at 1/120 s drives it
+    // falling or tumbling fast, refine them: a heavy bar landing on another at 1/120 s drives it
     // millimetres into the concrete, and it pops back out as a strange bounce.
-    const steps=Math.max(1,Math.ceil(dt/(fast?1/240:1/120)));world.timestep=dt/steps;
+    const steps=Math.max(1,Math.ceil(dt*(top>IMPACT_BAR?480:top>FAST_BAR?240:120)));world.timestep=dt/steps;
     const held=bodies.get(s.active),bar=s.bars[s.active],start=held?.translation(),startQ=held?.rotation();
     for(let i=0;i<steps;i++){
       const u=(i+1)/steps;
@@ -160,16 +187,19 @@ export async function createDynamics(hull?:Float32Array):Promise<Dynamics> {
       if(s.carry&&held&&bar&&start&&startQ){
         held.setNextKinematicTranslation({x:start.x+(bar.p[0]-start.x)*u,y:start.y+(bar.p[1]-start.y)*u,z:start.z+(bar.p[2]-start.z)*u});
         const q=bar.q??{x:0,y:Math.sin(bar.yaw/2),z:0,w:Math.cos(bar.yaw/2)};
-        held.setNextKinematicRotation({x:startQ.x+(q.x-startQ.x)*u,y:startQ.y+(q.y-startQ.y)*u,z:startQ.z+(q.z-startQ.z)*u,w:startQ.w+(q.w-startQ.w)*u});
+        // q and -q are the same pose: blend the short way, or the bar would tumble through a full turn.
+        const k=startQ.x*q.x+startQ.y*q.y+startQ.z*q.z+startQ.w*q.w<0?-1:1;
+        const r={x:startQ.x+(q.x*k-startQ.x)*u,y:startQ.y+(q.y*k-startQ.y)*u,z:startQ.z+(q.z*k-startQ.z)*u,w:startQ.w+(q.w*k-startQ.w)*u},n=Math.hypot(r.x,r.y,r.z,r.w);
+        held.setNextKinematicRotation({x:r.x/n,y:r.y/n,z:r.z/n,w:r.w/n});
       }
       world.step();
     }
-    let fallen=false,quiet=true;fast=false;
+    let fallen=false,quiet=true;top=0;
     for(const [i,body] of bodies){
       const b=s.bars[i];if(!b||(s.active===i&&s.carry))continue;
       const p=body.translation(),q=body.rotation();b.p=[p.x,p.y,p.z];b.q={...q};
       const v=body.linvel(),a=body.angvel(),speed=Math.hypot(v.x,v.y,v.z);if(speed>.025||Math.hypot(a.x,a.y,a.z)>.1)quiet=false;
-      if(speed>FAST_BAR)fast=true;
+      top=Math.max(top,speed);
       // Flat either way up is standing; only a real lean or drop is a fall.
       if(b.inTower&&b.layer>1&&(Math.abs(1-2*(q.x*q.x+q.z*q.z))<.85||p.y<(b.layer+.5)*BAR.H*.75))fallen=true;
     }

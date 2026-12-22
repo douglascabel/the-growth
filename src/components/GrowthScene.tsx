@@ -9,7 +9,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { createDynamics } from "@/lib/growth-physics";
-import { addLingotUVs, lingotHullPoints, normalizeLingot } from "@/lib/lingot-geometry";
+import { addLingotUVs, normalizeLingot } from "@/lib/lingot-geometry";
 import { paintMaps } from "@/lib/procedural-textures";
 import GalleryRoom from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
@@ -286,7 +286,7 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
   useEffect(() => {
     let live = true;
     ready.current = false;
-    createDynamics(lingotHullPoints(geometry)).then(physics => { if (live) {sim.physics = physics; ready.current = true;} else physics.reset(); });
+    createDynamics().then(physics => { if (live) {sim.physics = physics; ready.current = true;} else physics.reset(); });
     return () => {live = false;ready.current = false;sim.physics?.reset();};
   }, [sim, geometry]);
   useEffect(() => {
