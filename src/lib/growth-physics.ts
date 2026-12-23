@@ -1,6 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
 const PROBE_ITERATIONS=24;
+/** Rubber sheath against gold. */
+const CABLE_FRICTION=.7;
 /** Contacts are predicted this far ahead (m), so a bar landing at 5 m/s is stopped at the slab, not inside it. */
 const SOFT_CCD=.03;
 /** Bar speed (m/s) above which the world steps at 1/240 s. */
@@ -11,6 +13,7 @@ const IMPACT_BAR=1.8;
 const STEADY_SPEED=.25;
 const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
 import { robotContacts } from './robot-kinematics';
+import { CABLE_LINKS } from './supply-cables';
 /**
  * Collision groups (membership << 16 | filter). Bars standing in the tower meet only bars and
  * the floor: the robot moves its arm and any held bar along a scripted path, as if with
@@ -53,6 +56,14 @@ export async function createDynamics():Promise<Dynamics> {
     bodies=new Map();tapered.clear();quietTime=0;robot=[];
     // Polished concrete: metal skids a little and gives a dull, short bounce.
     world.createCollider(RAPIER.ColliderDesc.cuboid(20,.1,20).setTranslation(0,-.1,0).setFriction(CONCRETE_FRICTION).setRestitution(CONCRETE_RESTITUTION).setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max));
+    // The supply cables: heavy rubber lying on the slab, solid to every bar that lands on them.
+    for(const {a,b,r} of CABLE_LINKS){
+      const d=[b[0]-a[0],b[1]-a[1],b[2]-a[2]] as const,l=Math.hypot(...d);
+      // Shortest turn from the capsule's own +Y axis to the link's direction.
+      const q={x:d[2]/l,y:0,z:-d[0]/l,w:1+d[1]/l},n=Math.hypot(q.x,q.z,q.w);
+      world.createCollider(RAPIER.ColliderDesc.capsule(l/2,r).setTranslation((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2)
+        .setRotation({x:q.x/n,y:0,z:q.z/n,w:q.w/n}).setFriction(CABLE_FRICTION).setRestitution(0));
+    }
   };reset();
   /**
    * Push one bar in a copy of the world and watch the rest of the tower. A generator: each

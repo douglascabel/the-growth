@@ -1,87 +1,42 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { asphaltMaps, haussmannFacade, pavementMaps } from "@/lib/procedural-textures";
+import { SHOP_KINDS, WINDOW_KINDS, haussmannTerrace } from "@/lib/haussmann";
+import { CAR_STYLES, carModel, contactShadow } from "@/lib/parked-cars";
+import { ashlarMaps, asphaltMaps, pavementMaps, railingTexture, shopAtlas, windowAtlas, zincTexture } from "@/lib/procedural-textures";
 import { HALL, WALL_T } from "./GalleryRoom";
 
 /** Street layout in metres from the hall's centre. */
 const PAVEMENT = 6, CARRIAGEWAY = 11;
 const COURT = 9, NEAR_KERB = HALL + WALL_T + PAVEMENT, FAR_KERB = NEAR_KERB + CARRIAGEWAY, FACADE = FAR_KERB + PAVEMENT;
 
+/** Invented number plates, one per model. */
+const PLATES = { hatch: "GR-079-TH", saloon: "AU-999-OR", van: "ER-061-OS" };
+
 function seeded(seed: number) {
   let s = seed >>> 0;
   return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
 }
 
-const zinc = new THREE.MeshStandardMaterial({ color: "#7a8086", metalness: .55, roughness: .45 });
-const chimneyMat = new THREE.MeshStandardMaterial({ color: "#c9b59a", roughness: .9 });
-const potMat = new THREE.MeshStandardMaterial({ color: "#a0583a", roughness: .8 });
-
-/** Mansard roof: steep zinc lower slope, shallow upper slope, as a prism along the facade. */
-function mansardGeometry(width: number, depth: number, height: number) {
-  const s = new THREE.Shape(), inset = height * .38;
-  s.moveTo(0, 0); s.lineTo(depth, 0); s.lineTo(depth - inset, height * .8); s.lineTo(depth / 2, height); s.lineTo(inset, height * .8); s.lineTo(0, 0);
-  const g = new THREE.ExtrudeGeometry(s, { depth: width, bevelEnabled: false });
-  g.rotateY(-Math.PI / 2); g.translate(width / 2, 0, 0);
-  return g;
+/** One street front of Haussmann buildings, facing +z locally: six draw calls whatever its length. */
+function Terrace({ length, seed, materials }: { length: number; seed: number; materials: ReturnType<typeof useFacadeMaterials> }) {
+  const parts = useMemo(() => haussmannTerrace(length, seeded(seed)), [length, seed]);
+  useEffect(() => () => { Object.values(parts).forEach(g => g.dispose()); }, [parts]);
+  return <group>{(Object.keys(parts) as (keyof typeof parts)[]).map(k => <mesh key={k} geometry={parts[k]} material={materials[k]} renderOrder={k === "iron" ? 1 : 0} />)}</group>;
 }
-
-/**
- * One Haussmann building: limestone facade with shopfronts and balconies, a cornice, a
- * zinc mansard with dormers, and chimney stacks. Local +z faces the street.
- */
-function Building({ width, floors, seed, depth = 12 }: { width: number; floors: number; seed: number; depth?: number }) {
-  const data = useMemo(() => {
-    const bays = Math.max(2, Math.round(width / 2.6));
-    const facade = haussmannFacade(bays, floors, seed);
-    const height = 4.2 + floors * 3.15, roofH = 3.4;
-    const front = new THREE.MeshStandardMaterial({ map: facade.texture, roughness: .88 });
-    const rand = seeded(seed * 7 + 3);
-    const dormers = Array.from({ length: bays }, (_, i) => -width / 2 + (i + .5) * width / bays);
-    const chimneys = Array.from({ length: 2 + Math.floor(rand() * 3) }, () => [(rand() - .5) * width * .8, rand() * depth * .6 + depth * .2] as const);
-    return { front, height, roofH, mansard: mansardGeometry(width, depth, roofH), dormers, chimneys, tint: facade.texture };
-  }, [width, floors, seed, depth]);
-  return (
-    <group>
-      <mesh position={[0, data.height / 2, -depth / 2]} material={data.front} receiveShadow>
-        <boxGeometry args={[width, data.height, depth]} />
-      </mesh>
-      {/* Cornice. */}
-      <mesh position={[0, data.height + .12, .05]}>
-        <boxGeometry args={[width, .3, .55]} />
-        <meshStandardMaterial color="#e3d8c2" roughness={.8} />
-      </mesh>
-      <mesh geometry={data.mansard} material={zinc} position={[0, data.height + .25, -depth]} />
-      {data.dormers.map(x => (
-        <group key={x} position={[x, data.height + 1, -.7]}>
-          <mesh position={[0, .55, 0]}><boxGeometry args={[1, 1.4, .7]} /><meshStandardMaterial color="#e6dcc8" roughness={.85} /></mesh>
-          <mesh position={[0, .45, .36]}><planeGeometry args={[.6, .95]} /><meshStandardMaterial color="#2a3238" roughness={.15} metalness={.4} /></mesh>
-          <mesh position={[0, 1.35, 0]} rotation-x={Math.PI / 2} rotation-z={Math.PI / 4}><boxGeometry args={[.8, .8, .08]} /><meshStandardMaterial color="#6f757b" metalness={.5} roughness={.5} /></mesh>
-        </group>
-      ))}
-      {data.chimneys.map(([x, z], i) => (
-        <group key={i} position={[x, data.height + data.roofH, -z]}>
-          <mesh material={chimneyMat}><boxGeometry args={[1.4, 1.6, .55]} /></mesh>
-          {[-.45, -.15, .15, .45].map(px => <mesh key={px} material={potMat} position={[px, .95, 0]}><cylinderGeometry args={[.08, .1, .35, 8]} /></mesh>)}
-        </group>
-      ))}
-    </group>
-  );
-}
-
-/** A row of buildings of varied widths and heights along one street, facing +z locally. */
-function Terrace({ length, seed }: { length: number; seed: number }) {
-  const lots = useMemo(() => {
-    const rand = seeded(seed), out: { x: number; width: number; floors: number; seed: number }[] = [];
-    let x = -length / 2;
-    while (x < length / 2 - 4) {
-      const width = Math.min(length / 2 - x, 11 + rand() * 7);
-      out.push({ x: x + width / 2, width, floors: 5 + (rand() > .55 ? 1 : 0), seed: Math.floor(rand() * 1e6) });
-      x += width;
-    }
-    return out;
-  }, [length, seed]);
-  return <group>{lots.map(l => <group key={l.seed} position={[l.x, 0, 0]}><Building width={l.width - .05} floors={l.floors} seed={l.seed} /></group>)}</group>;
+function useFacadeMaterials() {
+  return useMemo(() => {
+    const shop = shopAtlas(SHOP_KINDS);
+    return {
+      stone: new THREE.MeshStandardMaterial({ ...ashlarMaps(), roughness: 1, vertexColors: true, normalScale: new THREE.Vector2(.8, .8) }),
+      trim: new THREE.MeshStandardMaterial({ roughness: .6, vertexColors: true }),
+      // Panes mirror sky and trees over whatever stands behind them.
+      windows: new THREE.MeshPhysicalMaterial({ map: windowAtlas(WINDOW_KINDS), roughness: .04, ior: 1.9, vertexColors: true }),
+      shops: new THREE.MeshPhysicalMaterial({ map: shop, emissiveMap: shop, emissive: "#ffffff", emissiveIntensity: .55, roughness: .04, ior: 1.6, vertexColors: true }),
+      iron: new THREE.MeshStandardMaterial({ map: railingTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: .6, metalness: .3 }),
+      roof: new THREE.MeshStandardMaterial({ map: zincTexture(), roughness: .5, metalness: .35, vertexColors: true }),
+    };
+  }, []);
 }
 
 /** Lobed plane-tree leaves scattered on a transparent card, for alpha-tested foliage. */
@@ -197,51 +152,48 @@ function Lamp({ position }: { position: [number, number, number] }) {
   );
 }
 
-/** Side profile of a small hatchback, nose at +x, wheel arches cut out of the sill. */
-function carGeometries() {
-  const body = new THREE.Shape();
-  body.moveTo(-2, .3); body.lineTo(-2.05, .62); body.quadraticCurveTo(-2.05, .95, -1.75, .98);
-  body.lineTo(1.2, .98); body.quadraticCurveTo(1.95, .9, 2.02, .7); body.lineTo(2.05, .38); body.quadraticCurveTo(2.03, .3, 1.9, .3);
-  body.lineTo(1.65, .3); body.absarc(1.3, .3, .36, 0, Math.PI, false);
-  body.lineTo(-.95, .3); body.absarc(-1.3, .3, .36, 0, Math.PI, false); body.lineTo(-2, .3);
-  const bodyGeo = new THREE.ExtrudeGeometry(body, { depth: 1.62, bevelEnabled: true, bevelSize: .07, bevelThickness: .08, bevelSegments: 4, curveSegments: 16 });
-  bodyGeo.translate(0, 0, -.81);
-  const cabin = new THREE.Shape();
-  cabin.moveTo(-1.8, .96); cabin.lineTo(-1.62, 1.38); cabin.quadraticCurveTo(-1.5, 1.45, -1.3, 1.45);
-  cabin.lineTo(.15, 1.45); cabin.quadraticCurveTo(.35, 1.44, .5, 1.35); cabin.lineTo(1.15, .96); cabin.lineTo(-1.8, .96);
-  const cabinGeo = new THREE.ExtrudeGeometry(cabin, { depth: 1.4, bevelEnabled: true, bevelSize: .05, bevelThickness: .05, bevelSegments: 3, curveSegments: 12 });
-  cabinGeo.translate(0, 0, -.7);
-  const tyre = new THREE.TorusGeometry(.24, .09, 12, 28);
-  const rim = new THREE.CylinderGeometry(.2, .2, .2, 20); rim.rotateX(Math.PI / 2);
-  return { bodyGeo, cabinGeo, tyre, rim };
-}
-const carParts = { geo: null as ReturnType<typeof carGeometries> | null };
-const tyreMat = new THREE.MeshStandardMaterial({ color: "#161616", roughness: .9 });
-const rimMat = new THREE.MeshStandardMaterial({ color: "#b8b8b4", metalness: 1, roughness: .3 });
-const glassMat = new THREE.MeshPhysicalMaterial({ color: "#20272c", metalness: .2, roughness: .05, clearcoat: 1, envMapIntensity: 1.5 });
+const tyreMat = new THREE.MeshStandardMaterial({ color: "#131313", roughness: .92 });
+const rimMat = new THREE.MeshStandardMaterial({ color: "#a9abad", metalness: 1, roughness: .28, side: THREE.DoubleSide });
+/** Paris car colours: mostly greys, blacks and whites. */
+const PAINTS = ["#1a1c1f", "#8f9396", "#e4e3de", "#4c5156", "#22304a", "#c9cbcb", "#5e1a1c", "#2f3a36", "#e8e6df", "#6f7377"];
+type Parked = { x: number; z: number; yaw: number; colour: string };
 
-/** Parked hatchback: rounded painted body with a dark glasshouse, tyres on alloy rims, lamps. */
-function Car({ position, rotation, color }: { position: [number, number, number]; rotation: number; color: string }) {
-  const geo = carParts.geo ??= carGeometries();
-  const paint = useMemo(() => new THREE.MeshPhysicalMaterial({ color, metalness: .5, roughness: .35, clearcoat: 1, clearcoatRoughness: .08 }), [color]);
-  return (
-    <group position={position} rotation-y={rotation}>
-      <mesh geometry={geo.bodyGeo} material={paint} castShadow />
-      <mesh geometry={geo.cabinGeo} material={glassMat} castShadow />
-      {[1.3, -1.3].flatMap(x => [-.83, .83].map(z => (
-        <group key={`${x}${z}`} position={[x, .33, z]}>
-          <mesh geometry={geo.tyre} material={tyreMat} />
-          <mesh geometry={geo.rim} material={rimMat} scale={[1, 1, .5]} />
-        </group>
-      )))}
-      {[-.55, .55].map(z => (
-        <group key={z}>
-          <mesh position={[2.08, .72, z]} rotation-y={Math.PI / 2}><planeGeometry args={[.32, .12]} /><meshStandardMaterial color="#f5f3ea" emissive="#fff6e0" emissiveIntensity={.4} /></mesh>
-          <mesh position={[-2.1, .78, z]} rotation-y={-Math.PI / 2}><planeGeometry args={[.28, .12]} /><meshStandardMaterial color="#7d0c0c" emissive="#a01010" emissiveIntensity={.3} /></mesh>
-        </group>
-      ))}
-    </group>
-  );
+/** Every parked car of one model, instanced. */
+function Cars({ model, plate, cars }: { model: keyof typeof CAR_STYLES; plate: string; cars: Parked[] }) {
+  const parts = useMemo(() => {
+    const m = carModel(model, plate), pose = new THREE.Object3D(), pool = new THREE.PlaneGeometry(m.length + .7, 2.7).rotateX(-Math.PI / 2);
+    const make = (geometry: THREE.BufferGeometry, material: THREE.Material, y: number, shadow: boolean) => {
+      const mesh = new THREE.InstancedMesh(geometry, material, cars.length);
+      cars.forEach((c, i) => { pose.position.set(c.x, y, c.z); pose.rotation.set(0, c.yaw, 0); pose.updateMatrix(); mesh.setMatrixAt(i, pose.matrix); });
+      mesh.castShadow = mesh.receiveShadow = shadow; mesh.computeBoundingSphere();
+      return mesh;
+    };
+    const body = make(m.body, m.paint, -.02, true);
+    cars.forEach((c, i) => body.setColorAt(i, new THREE.Color(c.colour)));
+    return [body, make(m.rubber, tyreMat, -.02, false), make(m.rims, rimMat, -.02, false),
+      make(pool, new THREE.MeshBasicMaterial({ map: contactShadow(), color: "#000000", transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), -.012, false)];
+  }, [model, plate, cars]);
+  useEffect(() => () => { parts.forEach(mesh => { mesh.geometry.dispose(); mesh.dispose(); }); }, [parts]);
+  return <group>{parts.map((mesh, i) => <primitive key={i} object={mesh} />)}</group>;
+}
+/** Cars along the kerbs, nose to tail with the odd gap, split by model. */
+function parkedCars(): Record<keyof typeof CAR_STYLES, Parked[]> {
+  const rand = seeded(29), out: Record<keyof typeof CAR_STYLES, Parked[]> = { hatch: [], saloon: [], van: [] };
+  const row = (from: number, to: number, place: (t: number) => { x: number; z: number; yaw: number }) => {
+    for (let t = from; t < to - 4.6;) {
+      const r = rand(), model = r > .84 ? "van" : r > .45 ? "hatch" : "saloon", L = CAR_STYLES[model].L;
+      if (rand() > .2) { const p = place(t + L / 2); out[model].push({ x: p.x + (rand() - .5) * .08, z: p.z + (rand() - .5) * .08, yaw: p.yaw + (rand() - .5) * .03 + (rand() > .85 ? Math.PI : 0), colour: PAINTS[Math.floor(rand() * PAINTS.length)]! }); }
+      t += L + .7 + rand() * .8;
+    }
+  };
+  const near = NEAR_KERB + 1.15, far = FAR_KERB - 1.15;
+  row(-NEAR_KERB + 1, NEAR_KERB, t => ({ x: t, z: near, yaw: 0 }));
+  row(-FAR_KERB + 4, FAR_KERB - 4, t => ({ x: t, z: far, yaw: Math.PI }));
+  for (const s of [-1, 1]) {
+    row(-14, NEAR_KERB - 2, t => ({ x: s * near, z: t, yaw: s * Math.PI / 2 }));
+    row(-20, FAR_KERB - 5, t => ({ x: s * far, z: t, yaw: -s * Math.PI / 2 }));
+  }
+  return out;
 }
 
 /**
@@ -274,6 +226,11 @@ export default function ParisStreet() {
     </mesh>
   );
   const ring = HALL + WALL_T, span = 2 * FACADE + 20;
+  const facades = useFacadeMaterials(), cars = useMemo(parkedCars, []);
+  const kerbs: [number, number, number, number][] = [
+    [0, NEAR_KERB, 2 * NEAR_KERB + .15, .15], [0, FAR_KERB, 2 * FAR_KERB + .15, .15],
+    ...[-1, 1].flatMap((s): [number, number, number, number][] => [[s * NEAR_KERB, 0, .15, 2 * NEAR_KERB], [s * FAR_KERB, -10, .15, 2 * FAR_KERB + 20]]),
+  ];
   return (
     <group>
       <mesh rotation-x={-Math.PI / 2} position={[0, -.02, 0]} receiveShadow>
@@ -292,23 +249,21 @@ export default function ParisStreet() {
         <mesh key={`f${t}`} position={[t, -.005, (NEAR_KERB + FAR_KERB) / 2]} rotation-x={-Math.PI / 2}><planeGeometry args={[3, .14]} /><meshStandardMaterial color="#e6e3da" roughness={.7} /></mesh>,
         ...[-1, 1].map(s => <mesh key={`${s}${t}`} position={[s * (NEAR_KERB + FAR_KERB) / 2, -.005, t]} rotation-x={-Math.PI / 2}><planeGeometry args={[.14, 3]} /><meshStandardMaterial color="#e6e3da" roughness={.7} /></mesh>),
       ])}
-      <group position={[0, 0, FACADE]} rotation-y={Math.PI}><Terrace length={2 * FAR_KERB} seed={11} /></group>
-      <group position={[-FACADE, 0, -4]} rotation-y={Math.PI / 2}><Terrace length={2 * FACADE + 12} seed={23} /></group>
-      <group position={[FACADE, 0, -4]} rotation-y={-Math.PI / 2}><Terrace length={2 * FACADE + 12} seed={37} /></group>
+      <group position={[0, 0, FACADE]} rotation-y={Math.PI}><Terrace length={2 * FAR_KERB} seed={11} materials={facades} /></group>
+      <group position={[-FACADE, 0, -4]} rotation-y={Math.PI / 2}><Terrace length={2 * FACADE + 12} seed={23} materials={facades} /></group>
+      <group position={[FACADE, 0, -4]} rotation-y={-Math.PI / 2}><Terrace length={2 * FACADE + 12} seed={37} materials={facades} /></group>
       {/* Behind the hall, a paved courtyard and the rear facades of the next block. */}
       {pave(0, -ring - COURT / 2, 2 * NEAR_KERB, COURT, "court")}
-      <group position={[0, 0, -ring - COURT]}><Terrace length={2 * NEAR_KERB} seed={53} /></group>
+      <group position={[0, 0, -ring - COURT]}><Terrace length={2 * NEAR_KERB} seed={53} materials={facades} /></group>
       <Trees positions={trees} />
       {[-7, 3].flatMap(t => [
         <Lamp key={`l${t}`} position={[t + 1, 0, NEAR_KERB - .4]} />,
         <Lamp key={`a${t}`} position={[-NEAR_KERB + .4, 0, t]} />,
         <Lamp key={`b${t}`} position={[NEAR_KERB - .4, 0, -t]} />,
       ])}
-      <Car position={[-6, 0, NEAR_KERB + 1.3]} rotation={0} color="#2f3e57" />
-      <Car position={[3.5, 0, NEAR_KERB + 1.3]} rotation={0} color="#8c8f91" />
-      <Car position={[-NEAR_KERB - 1.3, 0, 5]} rotation={Math.PI / 2} color="#6d1f1f" />
-      <Car position={[NEAR_KERB + 1.3, 0, -3]} rotation={Math.PI / 2} color="#e7e4dc" />
-      <Car position={[FAR_KERB - 1.3, 0, 9]} rotation={-Math.PI / 2} color="#1d1f22" />
+      {(Object.keys(cars) as (keyof typeof cars)[]).map(k => <Cars key={k} model={k} plate={PLATES[k]} cars={cars[k]} />)}
+      {/* Granite kerbs. */}
+      {kerbs.map(([x, z, w, d], i) => <mesh key={`k${i}`} position={[x, .02, z]} receiveShadow><boxGeometry args={[w, .1, d]} /><meshStandardMaterial color="#b9b4aa" roughness={.8} /></mesh>)}
     </group>
   );
 }

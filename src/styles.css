@@ -27,6 +27,7 @@
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
   --color-background: var(--background);
+  --color-gold: var(--gold);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
@@ -62,6 +63,8 @@
 }
 
 :root {
+  /* The gold bars' alloy colour (#e0ab38), lifted slightly so it reads as polished metal on screen. */
+  --gold: oklch(0.8 0.137 83);
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.129 0.042 264.695);

@@ -1,3 +1,4 @@
+import { cableDistance } from './supply-cables';
 // Pure choreography. Metres, Y up; physics owns released bar poses.
 export const BAR = { L: .155, W: .06214, H: .04145 };
 /** Rapier contact cuboid, slightly inset so neighbours never start interpenetrating. */
@@ -792,7 +793,8 @@ function dropSpots(s:Sim,b:Bar):Vec[] {
   for(let r=.85;r<=1.6;r+=.15)for(let a=-2;a<=2;a+=.1){
     const p:Vec=[ROBOT_BASE.x+Math.cos(from+a)*r,0,ROBOT_BASE.z+Math.sin(from+a)*r];
     const clear=Math.min(...others.map(x=>Math.hypot(x.p[0]-p[0],x.p[2]-p[2])),Math.hypot(p[0]-s.tower.x,p[2]-s.tower.z)-.15);
-    if(clear<.13||!canReach([p[0],.25,p[2]],s.rig))continue;
+    // Never over a supply cable: the bar would come to rest leaning on it.
+    if(clear<.13||cableDistance(p[0],p[2])<BAR.L/2+.02||!canReach([p[0],.25,p[2]],s.rig))continue;
     // Generous room first, then the shortest carry.
     spots.push({p,score:(clear>=.22?1:0)+Math.min(clear,.4)-Math.hypot(p[0]-b.p[0],p[2]-b.p[2])*.3});
   }

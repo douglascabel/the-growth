@@ -19,8 +19,8 @@ export function normalizeLingot(source:THREE.BufferGeometry,preserveNormals=fals
  * Its faces are truly flat, so polished gold mirrors the room cleanly; the decimated scan it
  * replaces was very slightly crumpled, which gold shows as jagged dark facets.
  */
-export function lingotGeometry(radius=.0032):THREE.BufferGeometry {
-  const g=new RoundedBoxGeometry(BAR.L,BAR.H,BAR.W,5,radius),p=g.getAttribute('position'),n=g.getAttribute('normal');
+export function lingotGeometry(radius=.0032,segments=5):THREE.BufferGeometry {
+  const g=new RoundedBoxGeometry(BAR.L,BAR.H,BAR.W,segments,radius),p=g.getAttribute('position'),n=g.getAttribute('normal');
   // Length and width shrink linearly with height; normals follow by the inverse transpose.
   const kx=(BAR_TOP.L/BAR.L-1)/BAR.H,kz=(BAR_TOP.W/BAR.W-1)/BAR.H,v=new THREE.Vector3();
   for(let i=0;i<p.count;i++){

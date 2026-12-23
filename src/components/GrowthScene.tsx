@@ -12,6 +12,7 @@ import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
 import { paintMaps } from "@/lib/procedural-textures";
 import GalleryRoom from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
+import GoldStock from "./GoldStock";
 import SupplyCables from "./SupplyCables";
 
 
@@ -43,8 +44,9 @@ function prepareRobot(scene: THREE.Group) {
   const joints = new Map<RobotJointName, THREE.Object3D>();
   // GLTFLoader sanitizes node names ("Lever.O.001" -> "LeverO001", spaces -> "_").
   const bySanitizedName = new Map(robotJointNames.map(name => [THREE.PropertyBinding.sanitizeNodeName(name), name]));
-  // Authored direction arrows on the clamp and A6 levers (Material.009 / .010) are not hardware.
-  const arrows = new Set(["Clamp.lever", "A6-Lever"].map(name => THREE.PropertyBinding.sanitizeNodeName(name)));
+  // Annotations, not hardware: the direction arrows on the clamp and A6 levers (Material.009 / .010)
+  // and the raised "+ A1 -" to "+ A6 -" axis markers.
+  const arrows = new Set(["Clamp.lever", "A6-Lever", "TXT-A1", "TXTA2", "TXTA3", "TXTA4", "TXTA5", "TXTA6"].map(name => THREE.PropertyBinding.sanitizeNodeName(name)));
   scene.traverse((object) => {
     const name = bySanitizedName.get(object.name);
     if (name && !joints.has(name)) joints.set(name, object);
@@ -232,8 +234,7 @@ function Robot({ sim, obj }: { sim: ReturnType<typeof createSim>; obj:THREE.Grou
   );
 }
 
-function Bars({ sim, geometry }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry }) {
-  const material = useGoldMaterial();
+function Bars({ sim, geometry, material }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; material: THREE.Material }) {
   const instances = useRef<THREE.InstancedMesh>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   useFrame(() => {
@@ -350,6 +351,7 @@ function initialQuality(): Quality {
 
 function World({ speed, quality }: { speed:number; quality:Quality }) {
   const lingotGeometry = useLingotGeometry();
+  const gold = useGoldMaterial();
   const obj = useOptionalRobot();
   const sim = useMemo(() => {
     const next = createSim(Math.random,obj ? robotRigProfiles.get(obj) ?? RIG : RIG);
@@ -400,9 +402,10 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
       <Suspense fallback={null}>
         <group ref={movers}>
           <Robot sim={sim} obj={obj} />
-          <Bars sim={sim} geometry={lingotGeometry} />
+          <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
         <SupplyCables />
+        <GoldStock material={gold} />
         <Stepper sim={sim} geometry={lingotGeometry} robot={obj} speed={speed} />
       </Suspense>
 
@@ -439,11 +442,11 @@ const SPEEDS = [1, 2, 3, 4] as const;
 function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:number) => void }) {
   return (
     <div role="radiogroup" aria-label="Playback speed"
-      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-border bg-background/80 p-1 text-xs shadow-sm backdrop-blur">
+      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
       {SPEEDS.map((value) => (
         <button key={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
           className={`min-w-10 rounded-full px-3 py-1.5 font-medium tabular-nums transition-colors ${
-            speed === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}>
+            speed === value ? "bg-gold text-neutral-950" : "text-gold/75 hover:text-gold"}`}>
           {value}x
         </button>
       ))}

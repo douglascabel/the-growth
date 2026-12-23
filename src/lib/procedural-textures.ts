@@ -107,74 +107,98 @@ export function plasterMaps(size = 512, repeat = 3): SurfaceMaps {
   return { map: texture(color.c, true, repeat), roughnessMap: texture(rough.c, false, repeat), normalMap: normalMap(height, size, 1.2, repeat) };
 }
 
-/**
- * One bay of a Haussmann facade, ground floor to cornice: dressed limestone courses, tall
- * French windows with dark glass catching the sky, and the wrought-iron balconies of the
- * second and fifth floors. `bays` windows across, `floors` storeys above the shopfronts.
- */
-export function haussmannFacade(bays: number, floors: number, seed: number) {
-  const { fbm, rand } = makeNoise(seed);
-  const W = 128 * bays, ground = 200, storey = 150, H = ground + storey * floors;
-  const c = document.createElement("canvas");
-  c.width = W; c.height = H;
-  const g = c.getContext("2d")!;
-  const stone = [220 + rand() * 14, 208 + rand() * 12, 186 + rand() * 10];
-  const img = g.createImageData(W, H);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const n = fbm(x / 256, y / 256, 4, 4) - .5, k = (y * W + x) * 4, soot = Math.max(0, fbm(x / 512 + .3, y / 512, 2, 3) - .55) * .5;
-    const course = y > ground && (y - ground) % 37 < 1.5 ? .9 : 1, block = (Math.floor((y - ground) / 37) % 2 ? x + 40 : x) % 110 < 1.2 ? .93 : 1;
-    const f = (1 + n * .12 - soot) * course * block;
-    img.data[k] = stone[0]! * f; img.data[k + 1] = stone[1]! * f; img.data[k + 2] = stone[2]! * f; img.data[k + 3] = 255;
+/** Metres covered by one tile of the ashlar maps: six courses of dressed stone. */
+export const ASHLAR_TILE = 2.7;
+/** Paris limestone: 45 cm courses with staggered joints, each block its own shade, faintly streaked. */
+export function ashlarMaps(size = 1024): SurfaceMaps {
+  const { fbm, rand } = makeNoise(73), courses = 6, blocks = 3;
+  const shade = Array.from({ length: courses * blocks }, () => rand());
+  const height = new Float32Array(size * size), color = canvas(size), rough = canvas(size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size, v = y / size, i = y * size + x, k = i * 4, row = Math.floor(v * courses), uu = (u * blocks + (row % 2) * .5) % blocks, col = Math.floor(uu);
+    const fx = uu - col, fy = v * courses - row, edge = Math.min(Math.min(fx, 1 - fx) * size / blocks, Math.min(fy, 1 - fy) * size / courses), joint = Math.max(0, 1 - edge / 2.4);
+    const grain = fbm(u, v, 48, 3) - .5, stain = fbm(u, v, 3, 4) - .5, streak = fbm(u * 3 % 1, v * .5, 24, 2) - .5;
+    const tone = .93 + (shade[row * blocks + col]! - .5) * .09 + grain * .1 + stain * .16 + streak * .05 - joint * .26;
+    height[i] = grain * .5 - joint * 1.6;
+    color.img.data[k] = tone * 255; color.img.data[k + 1] = tone * 252; color.img.data[k + 2] = tone * 247; color.img.data[k + 3] = 255;
+    rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = 226; rough.img.data[k + 3] = 255;
   }
-  g.putImageData(img, 0, 0);
-  // Ground floor: rusticated stone and dark shopfronts with awnings.
-  for (let y = 40; y < ground; y += 26) { g.fillStyle = "rgba(90,80,64,.35)"; g.fillRect(0, y, W, 2); }
-  for (let b = 0; b < bays; b++) {
-    const x = b * 128;
-    g.fillStyle = "#1d2124"; g.fillRect(x + 14, 40, 100, ground - 40);
-    const glass = g.createLinearGradient(0, 40, 0, ground);
-    glass.addColorStop(0, "rgba(150,170,180,.55)"); glass.addColorStop(1, "rgba(40,48,52,.2)");
-    g.fillStyle = glass; g.fillRect(x + 18, 70, 92, ground - 74);
-    g.fillStyle = ["#5b2a2a", "#22392e", "#2b3346", "#6b5a3a"][Math.floor(rand() * 4)]!;
-    g.fillRect(x + 10, 40, 108, 26);
-  }
-  // Storeys: French windows with stone surrounds, sills and the balcony lines.
-  for (let f = 0; f < floors; f++) {
-    const top = H - ground - (f + 1) * storey, y0 = top + 26, h = storey - 48;
-    for (let b = 0; b < bays; b++) {
-      const x = b * 128 + 34;
-      g.fillStyle = "rgba(255,250,236,.35)"; g.fillRect(x - 8, y0 - 10, 76, h + 18);
-      const pane = g.createLinearGradient(0, y0, 0, y0 + h);
-      const sky = 150 + rand() * 50;
-      pane.addColorStop(0, `rgb(${sky * .72},${sky * .82},${sky * .92})`); pane.addColorStop(.55, "#26303a"); pane.addColorStop(1, "#1a1f24");
-      g.fillStyle = pane; g.fillRect(x, y0, 60, h);
-      // A few windows have their curtains drawn or shutters folded.
-      if (rand() > .7) { g.fillStyle = "rgba(235,228,210,.75)"; g.fillRect(x + 4, y0 + 4, 24, h - 8); }
-      g.fillStyle = "#e9e1cf"; g.fillRect(x + 28, y0, 4, h); g.fillRect(x, y0 + h * .32, 60, 3);
-      g.fillStyle = "rgba(60,52,40,.5)"; g.fillRect(x - 10, y0 + h + 6, 80, 4);
-      // Individual railings on the other floors.
-      if (f !== 1 && f !== 4) {
-        g.strokeStyle = "#151515"; g.lineWidth = 1.5;
-        g.strokeRect(x + 2, y0 + h - 30, 56, 28);
-        for (let r = 6; r < 56; r += 6) { g.beginPath(); g.moveTo(x + 2 + r, y0 + h - 30); g.lineTo(x + 2 + r, y0 + h - 2); g.stroke(); }
-      }
+  color.g.putImageData(color.img, 0, 0); rough.g.putImageData(rough.img, 0, 0);
+  return { map: texture(color.c, true, 1 / ASHLAR_TILE), roughnessMap: texture(rough.c, false, 1 / ASHLAR_TILE), normalMap: normalMap(height, size, 1.6, 1 / ASHLAR_TILE) };
+}
+function sheet(w: number, h: number) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  return { c, g: c.getContext("2d")! };
+}
+function picture(c: HTMLCanvasElement) {
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+/** What shows behind a flat's window, `kinds` side by side: dim rooms, curtains, blinds; last, closed shutters. */
+export function windowAtlas(kinds: number) {
+  const W = 128, H = 256, { c, g } = sheet(W * kinds, H), { rand } = makeNoise(401);
+  const curtain = (x: number, w: number, tone: string) => {
+    g.fillStyle = tone; g.fillRect(x, 0, w, H);
+    for (let k = 0; k < w; k += 5) { g.fillStyle = `rgba(30,26,20,${.05 + rand() * .22})`; g.fillRect(x + k, 0, 2 + rand() * 2, H); }
+  };
+  for (let i = 0; i < kinds; i++) {
+    const x = i * W, room = g.createLinearGradient(0, 0, 0, H);
+    room.addColorStop(0, i % 3 ? "#2c2a27" : "#3a352d"); room.addColorStop(.2, "#1c1b1a"); room.addColorStop(1, "#0c0c0d");
+    g.save(); g.beginPath(); g.rect(x, 0, W, H); g.clip();
+    g.fillStyle = room; g.fillRect(x, 0, W, H);
+    if (i === kinds - 1) {
+      // Folding metal shutters.
+      g.fillStyle = "#c9c4b6"; g.fillRect(x, 0, W, H);
+      for (let y = 0; y < H; y += 6) { g.fillStyle = "rgba(60,54,44,.45)"; g.fillRect(x, y, W, 2); }
+      for (const k of [0, .25, .5, .75]) { g.fillStyle = "#8d877a"; g.fillRect(x + k * W, 0, 3, H); }
+    } else {
+      if (i === 1 || i === 4) { curtain(x, 34, "#b9b1a0"); curtain(x + W - 34, 34, "#b9b1a0"); }
+      if (i === 2) curtain(x, W, "#a9a69d");
+      if (i === 3) { curtain(x, 26, "#6e5a4a"); curtain(x + W - 26, 26, "#6e5a4a"); const lamp = g.createRadialGradient(x + 78, 120, 2, x + 78, 120, 60); lamp.addColorStop(0, "rgba(255,214,140,.95)"); lamp.addColorStop(1, "rgba(255,190,110,0)"); g.fillStyle = lamp; g.fillRect(x, 40, W, 180); }
+      if (i === 5) { g.fillStyle = "#cfcabb"; g.fillRect(x, 0, W, 96); g.fillStyle = "rgba(0,0,0,.25)"; g.fillRect(x, 94, W, 4); }
+      if (i === 6) { g.fillStyle = "#4a4338"; g.fillRect(x + 16, 60, 44, 66); g.fillStyle = "#24302a"; for (let k = 0; k < 14; k++) { g.beginPath(); g.ellipse(x + 92 + (rand() - .5) * 34, 190 + (rand() - .5) * 60, 9, 4, rand() * 3, 0, 7); g.fill(); } }
     }
-    if (f === 1 || f === 4) {
-      // Continuous wrought-iron balcony on a moulded slab.
-      const y = top + storey - 22;
-      g.fillStyle = "rgba(70,60,45,.55)"; g.fillRect(0, y + 2, W, 7);
-      g.strokeStyle = "#141414"; g.lineWidth = 2; g.strokeRect(0, y - 34, W, 34);
-      for (let r = 0; r < W; r += 7) { g.beginPath(); g.moveTo(r, y - 34); g.lineTo(r, y); g.stroke(); }
-      g.lineWidth = 1;
-      for (let r = 0; r < W; r += 28) { g.beginPath(); g.arc(r + 14, y - 17, 9, 0, Math.PI * 2); g.stroke(); }
-    }
-    // String course between storeys.
-    g.fillStyle = "rgba(120,104,80,.35)"; g.fillRect(0, top + storey - 3, W, 3);
+    g.restore();
   }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return { texture: t, aspect: W / H, groundRatio: ground / H };
+  return picture(c);
+}
+/** Lit shop windows: shelves, goods and pendant lamps behind the glass. */
+export function shopAtlas(kinds: number) {
+  const W = 256, H = 256, { c, g } = sheet(W * kinds, H), { rand } = makeNoise(733);
+  const goods = [["#c98a4a", "#e0b070", "#8a5226"], ["#8a2f3a", "#d8c9a8", "#2f4a42"], ["#d9d6cc", "#b7a98c", "#3c4a5c"], ["#5d7a44", "#a7b86a", "#c9603a"]];
+  for (let i = 0; i < kinds; i++) {
+    const x = i * W, room = g.createLinearGradient(0, 0, 0, H);
+    room.addColorStop(0, "#5a4630"); room.addColorStop(.5, "#3a2e22"); room.addColorStop(1, "#1a1613");
+    g.save(); g.beginPath(); g.rect(x, 0, W, H); g.clip(); g.fillStyle = room; g.fillRect(x, 0, W, H);
+    for (const shelf of [96, 146, 200]) {
+      g.fillStyle = "#6b5236"; g.fillRect(x + 8, shelf, W - 16, 5);
+      for (let k = 14; k < W - 24;) { const w = 7 + rand() * 15, h = 10 + rand() * 26; g.fillStyle = goods[i % 4]![Math.floor(rand() * 3)]!; g.globalAlpha = .55 + rand() * .4; g.fillRect(x + k, shelf - h, w, h); g.globalAlpha = 1; k += w + 1 + rand() * 9; }
+    }
+    for (const k of [.2, .5, .8]) { const l = g.createRadialGradient(x + k * W, 34, 2, x + k * W, 34, 54); l.addColorStop(0, "rgba(255,226,170,1)"); l.addColorStop(.15, "rgba(255,205,130,.7)"); l.addColorStop(1, "rgba(255,190,110,0)"); g.fillStyle = l; g.fillRect(x, 0, W, 110); }
+    g.fillStyle = "rgba(12,12,14,.45)"; g.fillRect(x, 214, W, 42);
+    g.restore();
+  }
+  return picture(c);
+}
+/** One metre of wrought-iron balcony: bars between two rails, with scrolls and a ring. */
+export function railingTexture() {
+  const S = 256, { c, g } = sheet(S, S);
+  g.strokeStyle = g.fillStyle = "#121416"; g.lineCap = "round";
+  for (const [y, h] of [[4, 9], [54, 6], [206, 6], [244, 10]] as const) g.fillRect(0, y, S, h);
+  g.lineWidth = 7; for (let x = 16; x < S; x += 32) { g.beginPath(); g.moveTo(x, 54); g.lineTo(x, 250); g.stroke(); }
+  g.lineWidth = 5; for (let x = 32; x < S; x += 64) { g.beginPath(); g.arc(x, 33, 15, 0, 7); g.stroke(); }
+  g.lineWidth = 6;
+  for (const x of [64, 192]) for (const s of [-1, 1]) { g.beginPath(); g.moveTo(x, 78); g.bezierCurveTo(x + s * 44, 92, x + s * 40, 132, x + s * 10, 128); g.stroke(); g.beginPath(); g.moveTo(x, 188); g.bezierCurveTo(x + s * 44, 174, x + s * 40, 134, x + s * 10, 138); g.stroke(); }
+  const t = picture(c); t.wrapS = THREE.RepeatWrapping; return t;
+}
+/** Rolled zinc roofing: standing seams every 50 cm and dull weathering. */
+export function zincTexture() {
+  const S = 256, { c, g } = sheet(S, S), { rand } = makeNoise(907);
+  g.fillStyle = "#e4e6e8"; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(${rand() > .5 ? "255,255,255" : "70,78,86"},${rand() * .09})`; g.fillRect(rand() * S, rand() * S, 6 + rand() * 40, 20 + rand() * 120); }
+  for (const x of [0, 128]) { g.fillStyle = "rgba(255,255,255,.8)"; g.fillRect(x, 0, 5, S); g.fillStyle = "rgba(30,34,40,.75)"; g.fillRect(x + 5, 0, 7, S); }
+  g.fillStyle = "rgba(40,44,50,.4)"; g.fillRect(0, 126, S, 3);
+  const t = picture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
 }
 
 /**

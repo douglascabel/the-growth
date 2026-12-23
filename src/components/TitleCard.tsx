@@ -16,31 +16,37 @@ export default function TitleCard() {
     return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); };
   }, [open]);
   return (
-    <div ref={root} className="absolute left-6 top-6 z-10 max-w-[calc(100vw-3rem)] text-foreground"
+    <div ref={root} className="absolute left-6 top-6 z-10 max-w-[calc(100vw-3rem)] text-gold"
       onPointerEnter={(event) => { if (event.pointerType === "mouse") setOpen(true); }}
       onPointerLeave={(event) => { if (event.pointerType === "mouse") setOpen(false); }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-      <h1 className="font-serif text-3xl tracking-tight">
+      <h1 className="font-serif text-3xl tracking-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.85),0_0_14px_rgb(0_0_0/0.55)]">
         <button type="button" aria-expanded={open} aria-controls="about-the-growth"
           onClick={() => setOpen(true)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setOpen(true); }}
-          className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-gold">
           The Growth
         </button>
       </h1>
       {/* The padding bridges title and card, so the pointer can move from one to the other. */}
       <div id="about-the-growth" inert={!open}
-        className={`w-80 max-w-full pt-3 transition duration-200 motion-reduce:transition-none ${open ? "opacity-100" : "pointer-events-none -translate-y-1 opacity-0"}`}>
-        <div className="rounded-lg border border-border bg-background/90 p-5 text-sm leading-relaxed shadow-lg backdrop-blur">
+        className={`w-[30rem] max-w-full pt-3 transition duration-200 motion-reduce:transition-none ${open ? "opacity-100" : "pointer-events-none -translate-y-1 opacity-0"}`}>
+        <div className="max-h-[calc(100dvh-10rem)] overflow-y-auto rounded-lg border border-gold/30 bg-neutral-950/85 p-5 text-sm leading-relaxed shadow-lg backdrop-blur">
           <p>
-            An industrial robot gathers scattered gold bars and stacks them, three by three, into a tower.
-            Once the tower is complete, the same robot starts pulling bars out of it, as in a game of Jenga,
-            until the structure gives way.
+            The Growth is a sculptural installation in which a robot grasps gold bars to build a potentially
+            infinite tower. Like a modern-day Sisyphus, the mechanism reproduces a sculptural readymade on a
+            loop, one whose balance declines as its height progresses, progress that is in fact no progress at
+            all, since the enterprise inexorably collapses. Before our eyes, the work rises, falls, and renews
+            itself like a game of “Billionaire’s Jenga” played in solo mode by the robot, with Eros and Thanatos
+            summoned as spectators to the match.
           </p>
           <p className="mt-3">
-            Then it picks up what has fallen and begins again. Every move and every fall is simulated live,
-            so no two collapses are alike.
+            As ludic as it is Luddite, the work invites us, not without humor, to interrogate the myth of
+            infinite growth at the very moment when the advanced automation of our economies and societies
+            raises serious questions about the validity of our social contract. A constructed and cautionary
+            illustration of the process of capital accumulation, this sculptural staging brings to completion,
+            through the means of the digital revolution, a movement begun with the Industrial Revolution.
           </p>
-          <p className="mt-4 border-t border-border pt-3 font-medium">Filipe Vilas-Boas &amp; Douglas Cabel</p>
+          <p className="mt-4 border-t border-gold/30 pt-3 font-medium">Filipe Vilas-Boas &amp; Douglas Cabel</p>
         </div>
       </div>
     </div>

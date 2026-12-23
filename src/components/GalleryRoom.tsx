@@ -239,7 +239,7 @@ function useCement() {
   return useMemo(() => {
     map.colorSpace = THREE.SRGBColorSpace;
     for (const texture of [map, surface]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.setScalar(2 * HALL / CEMENT_TILE); texture.anisotropy = 16; }
-    const material = new THREE.MeshStandardMaterial({ map, normalMap: surface, normalScale: new THREE.Vector2(.55, .55), roughness: 1, metalness: 0, color: "#b3aea5" });
+    const material = new THREE.MeshStandardMaterial({ map, normalMap: surface, normalScale: new THREE.Vector2(.55, .55), roughness: 1, metalness: 0, color: "#87807a" });
     material.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <map_fragment>", `
