@@ -54,10 +54,10 @@ const uv = ([px, py]: readonly [number, number]) => [px / W, 1 - py / H] as cons
 
 /** The shell, lofted from cross-sections; each face is projected on the livery view it faces most. */
 function shell(style: CarStyle): THREE.BufferGeometry {
-  const top = curve(style.top), belt = curve(style.belt), half = curve(style.half), E = style.L / 2, N = 110;
+  const top = curve(style.top), belt = curve(style.belt), half = curve(style.half), E = style.L / 2, N = 64;
   const smooth = (a: number, b: number, v: number) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
   const rings: THREE.Vector3[][] = [];
-  const PER = [3, 4, 4, 2, 7, 4, 5]; let ROOF_ROW = 0; PER.slice(0, 5).forEach(n => { ROOF_ROW += n; });
+  const PER = [1, 3, 3, 2, 3, 3, 3]; let ROOF_ROW = 0; PER.slice(0, 5).forEach(n => { ROOF_ROW += n; });
   for (let i = 0; i <= N; i++) {
     // Closer stations at nose and tail, where the shape turns fastest.
     const s = i / N * 2 - 1, x = E * (.55 * s + .45 * Math.sin(s * Math.PI / 2)), T = top(x), B = Math.min(belt(x), T - .035), w = half(x), g = smooth(.06, .34, T - B);
@@ -106,7 +106,7 @@ function shell(style: CarStyle): THREE.BufferGeometry {
   // Door mirrors, painted like the body.
   const [mu, mv] = uv(planUV(style.bonnet + .3, .3));
   const mirrors = [-1, 1].map(s => {
-    const m = new THREE.SphereGeometry(1, 14, 10).toNonIndexed(), x = style.screen[1] - .3; m.scale(.05, .065, .095); m.translate(x, belt(x) + .08, s * (half(x) + .045));
+    const m = new THREE.SphereGeometry(1, 10, 7).toNonIndexed(), x = style.screen[1] - .3; m.scale(.05, .065, .095); m.translate(x, belt(x) + .08, s * (half(x) + .045));
     const q = m.getAttribute("uv"); for (let i = 0; i < q.count; i++) q.setXY(i, mu, mv); return m;
   });
   return mergeGeometries([g, ...mirrors]);
@@ -193,13 +193,13 @@ const wheels = (style: CarStyle, make: (r: number) => THREE.BufferGeometry[]) =>
 function rubberGeometry(style: CarStyle) {
   const E = style.L / 2;
   const tyres = wheels(style, r => {
-    const k = r * .66, tyre = new THREE.LatheGeometry([[k, -.085], [r * .9, -.1], [r * .985, -.085], [r, -.05], [r, .05], [r * .985, .085], [r * .9, .1], [k, .085]].map(([a, b]) => new THREE.Vector2(a, b)), 36).rotateX(Math.PI / 2);
-    const back = new THREE.CircleGeometry(r * .68, 24).translate(0, 0, .01), well = new THREE.CylinderGeometry(r + .06, r + .06, .34, 28, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).translate(0, 0, -.06);
+    const k = r * .66, tyre = new THREE.LatheGeometry([[k, -.085], [r * .9, -.1], [r * .985, -.085], [r, -.05], [r, .05], [r * .985, .085], [r * .9, .1], [k, .085]].map(([a, b]) => new THREE.Vector2(a, b)), 26).rotateX(Math.PI / 2);
+    const back = new THREE.CircleGeometry(r * .68, 18).translate(0, 0, .01), well = new THREE.CylinderGeometry(r + .06, r + .06, .34, 16, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).translate(0, 0, -.06);
     // The well is seen from inside.
     const flip = well.toNonIndexed(), p = flip.getAttribute("position"), n = flip.getAttribute("normal");
     for (let i = 0; i < p.count; i += 3) { const v = [p.getX(i), p.getY(i), p.getZ(i)] as const; p.setXYZ(i, p.getX(i + 1), p.getY(i + 1), p.getZ(i + 1)); p.setXYZ(i + 1, ...v); }
     for (let i = 0; i < n.count; i++) n.setXYZ(i, -n.getX(i), -n.getY(i), -n.getZ(i));
-    return [tyre, back, flip, new THREE.CircleGeometry(r + .06, 28, 0, Math.PI).translate(0, 0, -.2)];
+    return [tyre, back, flip, new THREE.CircleGeometry(r + .06, 16, 0, Math.PI).translate(0, 0, -.2)];
   });
   const under = new THREE.BoxGeometry(2 * E - .5, .16, 1.3).toNonIndexed(); under.deleteAttribute("uv"); under.translate(0, style.sill + .06, 0);
   return mergeGeometries([...tyres, under]);
@@ -207,9 +207,9 @@ function rubberGeometry(style: CarStyle) {
 /** The four alloy wheels: rim, five twin spokes, hub and brake disc. */
 function rimGeometry(style: CarStyle) {
   return mergeGeometries(wheels(style, r => {
-    const k = r * .67, rim = new THREE.LatheGeometry([[k * .9, .03], [k * .94, .07], [k, .088], [k * 1.01, .08]].map(([a, b]) => new THREE.Vector2(a, b)), 36).rotateX(Math.PI / 2);
+    const k = r * .67, rim = new THREE.LatheGeometry([[k * .9, .03], [k * .94, .07], [k, .088], [k * 1.01, .08]].map(([a, b]) => new THREE.Vector2(a, b)), 24).rotateX(Math.PI / 2);
     const spokes = Array.from({ length: 10 }, (_, i) => new THREE.BoxGeometry(k * .8, .026, .028).translate(k * .52, i % 2 ? .014 : -.014, .055).rotateZ(Math.floor(i / 2) * Math.PI * .4 + (i % 2 ? .09 : -.09)));
-    return [rim, ...spokes, new THREE.CylinderGeometry(k * .2, k * .24, .04, 20).rotateX(Math.PI / 2).translate(0, 0, .055), new THREE.CylinderGeometry(k * .62, k * .62, .012, 28).rotateX(Math.PI / 2).translate(0, 0, .02)];
+    return [rim, ...spokes, new THREE.CylinderGeometry(k * .2, k * .24, .04, 10).rotateX(Math.PI / 2).translate(0, 0, .055), new THREE.CylinderGeometry(k * .62, k * .62, .012, 18).rotateX(Math.PI / 2).translate(0, 0, .02)];
   }));
 }
 export function carModel(name: keyof typeof CAR_STYLES, plate: string) {

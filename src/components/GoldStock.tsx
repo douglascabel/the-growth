@@ -1,44 +1,25 @@
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
-import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
-import { GOLD_STOCK, PALLET_H, type Stock } from "@/lib/gold-stock";
+import { lightLingotGeometry } from "@/lib/lingot-geometry";
+import { GOLD_STOCK } from "@/lib/gold-stock";
 
-const timber = new THREE.MeshStandardMaterial({ color: "#a98a5e", roughness: .9 });
+/** The hall is cut into this many wedges, each skipped whole when it is behind the viewer. */
+const WEDGES = 8;
 
-/** Plain softwood pallet: deck boards on three runners. */
-function Pallet({ w, d }: { w: number; d: number }) {
-  const boards = Math.round(d / .13);
-  return (
-    <group>
-      {[-1, 0, 1].map(i => <mesh key={i} position={[i * (w / 2 - .05), .046, 0]} material={timber} castShadow receiveShadow><boxGeometry args={[.09, .092, d]} /></mesh>)}
-      {Array.from({ length: boards }, (_, i) => (
-        <mesh key={i} position={[0, PALLET_H - .014, -d / 2 + .05 + i * (d - .1) / (boards - 1)]} material={timber} castShadow receiveShadow><boxGeometry args={[w, .028, .096]} /></mesh>
-      ))}
-    </group>
-  );
-}
-
-function Lot({ stock, geometry, material }: { stock: Stock; geometry: THREE.BufferGeometry; material: THREE.Material }) {
-  const mesh = useMemo(() => {
-    const m = new THREE.InstancedMesh(geometry, material, stock.bars.length), pose = new THREE.Object3D();
-    stock.bars.forEach((b, i) => { pose.position.set(...b.p); pose.quaternion.set(b.q.x, b.q.y, b.q.z, b.q.w); pose.updateMatrix(); m.setMatrixAt(i, pose.matrix); });
-    m.castShadow = m.receiveShadow = true;
-    // Each lot is skipped as a whole when it is behind the viewer.
-    m.computeBoundingSphere();
-    return m;
-  }, [stock, geometry, material]);
-  useEffect(() => () => { mesh.dispose(); }, [mesh]);
-  return (
-    <group position={[stock.at[0], 0, stock.at[1]]} rotation-y={stock.yaw}>
-      <primitive object={mesh} />
-      {stock.pallet ? <Pallet {...stock.pallet} /> : null}
-    </group>
-  );
-}
-
-/** The hall's idle gold, drawn with a lighter bar than the ones the robot handles. */
+/** The hall's idle gold, heaped and strewn round the walls. Still, so placed once. */
 export default function GoldStock({ material }: { material: THREE.Material }) {
-  const geometry = useMemo(() => addLingotUVs(lingotGeometry(.0032, 1)), []);
-  useEffect(() => () => geometry.dispose(), [geometry]);
-  return <group>{GOLD_STOCK.map((stock, i) => <Lot key={i} stock={stock} geometry={geometry} material={material} />)}</group>;
+  const meshes = useMemo(() => {
+    const geometry = lightLingotGeometry(), pose = new THREE.Object3D();
+    const wedges = Array.from({ length: WEDGES }, () => [] as typeof GOLD_STOCK);
+    for (const bar of GOLD_STOCK) wedges[Math.floor((Math.atan2(bar.p[2], bar.p[0]) / (2 * Math.PI) + 1) * WEDGES) % WEDGES]!.push(bar);
+    return wedges.filter(bars => bars.length).map(bars => {
+      const mesh = new THREE.InstancedMesh(geometry, material, bars.length);
+      bars.forEach((b, i) => { pose.position.set(...b.p); pose.quaternion.set(b.q.x, b.q.y, b.q.z, b.q.w); pose.updateMatrix(); mesh.setMatrixAt(i, pose.matrix); });
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      return mesh;
+    });
+  }, [material]);
+  useEffect(() => () => { meshes.forEach(mesh => { mesh.geometry.dispose(); mesh.dispose(); }); }, [meshes]);
+  return <group>{meshes.map((mesh, i) => <primitive key={i} object={mesh} />)}</group>;
 }

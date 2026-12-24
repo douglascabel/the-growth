@@ -1,15 +1,16 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { DRACOLoader, DRACO_GLTF_CONFIG } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { Environment, OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { SMAAPreset, ToneMappingMode } from "postprocessing";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
-import { createDynamics } from "@/lib/growth-physics";
 import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
+import { mergeStatic } from "@/lib/merge-static";
 import { paintMaps } from "@/lib/procedural-textures";
+import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl, skyUrl } from "@/lib/scene-assets";
 import GalleryRoom from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
 import GoldStock from "./GoldStock";
@@ -17,16 +18,12 @@ import SupplyCables from "./SupplyCables";
 
 
 const PLAN_BUDGET_MS = 4;
-const modelBase = `${import.meta.env.BASE_URL}models/`;
-const robotGlbUrl = `${modelBase}kuka-kr16-r2010.glb`;
 // The stamped "1000g / FINE GOLD / 999.9" and logo are relief and cavity maps baked by
 // scripts/bake-gold-bar.mjs from the detailed gold-bar.glb.
-const goldTextureUrls = [
-  `${modelBase}gold-bar/material/color-1k.jpg`,
-  `${modelBase}gold-bar/material/roughness-1k.jpg`,
-  `${modelBase}gold-bar/gold-bar-relief.png`,
-  `${modelBase}gold-bar/gold-bar-cavity.png`,
-] as string[];
+const goldTextureUrls = [goldColorUrl, goldRoughnessUrl, goldReliefUrl, goldCavityUrl];
+/** Asked for as soon as the scene's code runs, so the physics engine and the model decoder arrive alongside the artwork. */
+const physicsModule = import("@/lib/growth-physics");
+const dracoLoader = new DRACOLoader().setDecoderPath(DRACO_GLTF_CONFIG).preload();
 /** KR 16 R2010 pivots plus the lever gripper's moving parts, by their authored node names. */
 const robotJointNames = ["A1", "A2", "A3", "A4", "A5", "A6", "robot contact surface",
   "Lever.O.001", "Lever.O.002", "Lever.u.001", "Lever.u.002", "Finger-oben", "Finger-unten",
@@ -60,7 +57,7 @@ function prepareRobot(scene: THREE.Group) {
     }
   });
   for (const name of robotJointNames) {
-    if (!joints.has(name)) throw new Error(`Missing ${name} node in ${robotGlbUrl}`);
+    if (!joints.has(name)) throw new Error(`Missing ${name} node in ${robotUrl}`);
   }
   paintRobot(scene);
   const joint = (name:RobotJointName) => joints.get(name)!;
@@ -100,6 +97,9 @@ function prepareRobot(scene: THREE.Group) {
       lever,
     },
   });
+  // Rest pose, right scale: gather the parts that move together into a few meshes per axis.
+  const pivots = new Set<THREE.Object3D>(joints.values());
+  mergeStatic(scene, object => pivots.has(object));
   return scene;
 }
 
@@ -161,30 +161,26 @@ function useGoldMaterial() {
 /** Bump strength for the stamped lettering, tuned against the baked 0.3 mm relief span. */
 const GOLD_STAMP_DEPTH = 1.2;
 
+/** The prepared robot; `undefined` while it loads, `null` if it could not be. */
 function useOptionalRobot() {
-  const [object, setObject] = useState<THREE.Group | null>(null);
+  const [object, setObject] = useState<THREE.Group | null | undefined>(undefined);
   useEffect(() => {
     let live = true;
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/gltf/`);
     const loader = new GLTFLoader();
     loader.setDRACOLoader(dracoLoader);
-    loader.load(robotGlbUrl, (gltf) => {
+    loader.load(robotUrl, (gltf) => {
       try {
         const scene = prepareRobot(gltf.scene);
         if (live) setObject(scene);
       } catch (error) {
-        console.error(`Could not prepare the KUKA rig from ${robotGlbUrl}`, error);
+        console.error(`Could not prepare the KUKA rig from ${robotUrl}`, error);
         if (live) setObject(null);
       }
     }, undefined, (error) => {
-      console.error(`Could not load the KUKA rig from ${robotGlbUrl}`, error);
+      console.error(`Could not load the KUKA rig from ${robotUrl}`, error);
       if (live) setObject(null);
     });
-    return () => {
-      live = false;
-      dracoLoader.dispose();
-    };
+    return () => { live = false; };
   }, []);
   return object;
 }
@@ -199,7 +195,7 @@ function Robot({ sim, obj }: { sim: ReturnType<typeof createSim>; obj:THREE.Grou
   const rig = useMemo(() => {
     if (!obj) return null;
     const data = robotRigData.get(obj);
-    if (!data) throw new Error(`Missing live joint data in ${robotGlbUrl}`);
+    if (!data) throw new Error(`Missing live joint data in ${robotUrl}`);
     return data;
   }, [obj]);
   const rotation = useMemo(() => new THREE.Quaternion(), []);
@@ -263,7 +259,7 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
   useEffect(() => {
     let live = true;
     ready.current = false;
-    createDynamics().then(physics => { if (live) {sim.physics = physics; ready.current = true;} else physics.reset(); });
+    physicsModule.then(m => m.createDynamics()).then(physics => { if (live) {sim.physics = physics; ready.current = true;} else physics.reset(); });
     return () => {live = false;ready.current = false;sim.physics?.reset();};
   }, [sim, geometry]);
   useEffect(() => {
@@ -289,37 +285,59 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
  * photographed all round from beside the robot, without robot and bars, and that picture becomes
  * the environment of everything indoors; the street keeps the open sky.
  */
-function HallReflections({ street, movers }: { street: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null> }) {
+function HallReflections({ street, movers, size, onReady }: { street: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null>; size: number; onReady: () => void }) {
   const { gl, scene } = useThree();
-  const frames = useRef(0), target = useRef<THREE.WebGLRenderTarget | null>(null);
-  useEffect(() => () => target.current?.dispose(), []);
+  const frames = useRef(0), bounce = useRef(0), target = useRef<THREE.WebGLRenderTarget | null>(null);
+  const camera = useRef<{ eye: THREE.CubeCamera; cube: THREE.WebGLCubeRenderTarget; pmrem: THREE.PMREMGenerator } | null>(null);
+  useEffect(() => () => { target.current?.dispose(); camera.current?.cube.dispose(); camera.current?.pmrem.dispose(); }, []);
   useFrame(() => {
     // Wait for the sky and a few frames, so textures and shadows are in place.
-    if (target.current || !scene.environment || ++frames.current < 8) return;
-    const sky = scene.environment;
-    street.current?.traverse((object) => {
-      const material = (object as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-      if (material?.isMeshStandardMaterial) { material.envMap = sky; material.envMapIntensity = .8; material.needsUpdate = true; }
-    });
-    const cube = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-    const eye = new THREE.CubeCamera(.1, 400, cube);
-    eye.position.set(.55, 1.35, .35);
-    if (movers.current) movers.current.visible = false;
-    const pmrem = new THREE.PMREMGenerator(gl);
-    // First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
-    // picture before: that is daylight bouncing from slab to wall and back.
-    scene.environmentIntensity = .3;
-    for (let bounce = 0; bounce < 3; bounce++) {
-      eye.update(gl, scene);
-      const lit = pmrem.fromCubemap(cube.texture);
-      scene.environment = lit.texture;
-      scene.environmentIntensity = INDOOR_LIGHT;
-      target.current?.dispose();
-      target.current = lit;
+    if (bounce.current >= BOUNCES || !scene.environment || ++frames.current < 8) return;
+    if (!camera.current) {
+      const sky = scene.environment;
+      street.current?.traverse((object) => {
+        const material = (object as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (material?.isMeshStandardMaterial) { material.envMap = sky; material.envMapIntensity = .8; material.needsUpdate = true; }
+      });
+      const cube = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+      const eye = new THREE.CubeCamera(.1, 400, cube);
+      eye.position.set(.55, 1.35, .35);
+      camera.current = { eye, cube, pmrem: new THREE.PMREMGenerator(gl) };
+      // First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
+      // picture before: that is daylight bouncing from slab to wall and back.
+      scene.environmentIntensity = .3;
     }
+    // One picture per frame, behind the curtain, so the page never freezes for all three.
+    const { eye, cube, pmrem } = camera.current;
+    if (movers.current) movers.current.visible = false;
+    eye.update(gl, scene);
     if (movers.current) movers.current.visible = true;
+    const lit = pmrem.fromCubemap(cube.texture);
+    scene.environment = lit.texture;
+    scene.environmentIntensity = INDOOR_LIGHT;
+    target.current?.dispose();
+    target.current = lit;
+    if (++bounce.current < BOUNCES) return;
     pmrem.dispose();
     cube.dispose();
+    camera.current = null;
+    onReady();
+  });
+  return null;
+}
+const BOUNCES = 3;
+
+/**
+ * Redraws the two shadow maps in turn, one per frame. Each is then a sixtieth of a second old at
+ * most, which no eye can tell, for half the work.
+ */
+function ShadowPacer() {
+  const scene = useThree(state => state.scene), lights = useRef<(THREE.SpotLight | THREE.DirectionalLight)[]>([]), turn = useRef(0);
+  useFrame(() => {
+    if (lights.current.length < 2) { lights.current = []; scene.traverse(o => { if ((o as THREE.Light).isLight && o.castShadow) lights.current.push(o as THREE.SpotLight); }); }
+    const all = lights.current, warm = turn.current < 12;
+    all.forEach((light, i) => { if ((warm || i === turn.current % all.length)) light.shadow.needsUpdate = true; });
+    turn.current++;
   });
   return null;
 }
@@ -328,7 +346,6 @@ function HallReflections({ street, movers }: { street: React.RefObject<THREE.Gro
 const INDOOR_LIGHT = .62;
 /** Late-morning sun over Paris: it rakes through the street-side windows onto the slab. */
 const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
-const hdriUrl = `${import.meta.env.BASE_URL}hdri/city.exr`;
 
 /**
  * Render quality tier. Chrome and Edge on a desktop start high; Safari, whose WebGL runs
@@ -349,7 +366,12 @@ function initialQuality(): Quality {
   return safari || (navigator.hardwareConcurrency ?? 8) <= 4 ? 1 : 2;
 }
 
-function World({ speed, quality }: { speed:number; quality:Quality }) {
+/** The occlusion pass redraws the whole scene twice more for transparent objects; the window panes do not need it. */
+const opaqueOnly = (pass: { configuration: { transparencyAware: boolean } } | null) => {
+  if (pass) Object.assign(pass, { autoDetectTransparency: false }).configuration.transparencyAware = false;
+};
+
+function World({ speed, quality, onReady }: { speed:number; quality:Quality; onReady: () => void }) {
   const lingotGeometry = useLingotGeometry();
   const gold = useGoldMaterial();
   const obj = useOptionalRobot();
@@ -359,6 +381,8 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
     next.planBudget = PLAN_BUDGET_MS;
     return next;
   }, [obj]);
+  const [lit, setLit] = useState(false), settled = lit && obj !== undefined;
+  useEffect(() => { if (settled) onReady(); }, [settled, onReady]);
   const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null);
   const { camera, size } = useThree();
   useEffect(() => {
@@ -370,7 +394,8 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
     const light = new THREE.DirectionalLight("#ffedd2", 5.2);
     light.position.copy(SUN).multiplyScalar(30);
     light.castShadow = true;
-    light.shadow.mapSize.set(4096, 4096);
+    light.shadow.mapSize.setScalar(QUALITY.shadow[initialQuality()]!);
+    light.shadow.autoUpdate = false; // ShadowPacer decides when
     Object.assign(light.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 5, far: 70 });
     light.shadow.bias = -.00015;
     light.shadow.normalBias = .03;
@@ -384,14 +409,16 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
     sun.shadow.mapSize.set(size, size);
     sun.shadow.map?.dispose();
     sun.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+    sun.shadow.needsUpdate = true;
   }, [sun, quality]);
   return (
     <>
       <fog attach="fog" args={["#cdd5dc", 45, 260]} />
       <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} />
       {/* Image-based light from a real city sky: soft fill and true reflections on gold and steel. */}
-      <Environment files={hdriUrl} environmentIntensity={.8} />
-      <HallReflections street={street} movers={movers} />
+      <Environment files={skyUrl} environmentIntensity={.8} />
+      <HallReflections street={street} movers={movers} size={quality ? 512 : 256} onReady={() => setLit(true)} />
+      <ShadowPacer />
       <primitive object={sun} />
       <primitive object={sun.target} />
       {/* Bounce from the sunlit slab and walls inside the hall. */}
@@ -401,12 +428,12 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
 
       <Suspense fallback={null}>
         <group ref={movers}>
-          <Robot sim={sim} obj={obj} />
+          <Robot sim={sim} obj={obj ?? null} />
           <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
         <SupplyCables />
         <GoldStock material={gold} />
-        <Stepper sim={sim} geometry={lingotGeometry} robot={obj} speed={speed} />
+        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} />
       </Suspense>
 
       <OrbitControls
@@ -420,7 +447,7 @@ function World({ speed, quality }: { speed:number; quality:Quality }) {
           (glints and shadow lines) after tone mapping, where they are as bright as they will look. */}
       {quality > 0 ? (
         <EffectComposer key="full" multisampling={4} enableNormalPass={false}>
-          <N8AO aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={quality < 2} depthAwareUpsampling quality="medium" />
+          <N8AO ref={opaqueOnly} aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={quality < 2} depthAwareUpsampling quality="medium" />
           <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.3} intensity={0.3} />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
           <Vignette offset={0.3} darkness={0.4} />
@@ -454,7 +481,7 @@ function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:numbe
   );
 }
 
-export default function GrowthScene() {
+export default function GrowthScene({ onReady }: { onReady: () => void }) {
   const [speed, setSpeed] = useState(1);
   const [quality, setQuality] = useState<Quality>(initialQuality);
   return (
@@ -465,13 +492,15 @@ export default function GrowthScene() {
         camera={{ position: [4.3, 2.3, 3.9], fov: 50, near: 0.05, far: 600 }}
         // Tone mapping happens once, in the post-processing chain.
         gl={{ antialias: false, toneMapping: THREE.NoToneMapping, powerPreference: "high-performance", stencil: false }}
+        // Asking the driver for shader reports makes the page wait for every shader in turn.
+        onCreated={({ gl }) => { gl.debug.checkShaderErrors = import.meta.env.DEV; }}
       >
         <PerformanceMonitor
           bounds={() => [40, 58]} flipflops={4}
           onDecline={() => setQuality(q => Math.max(0, q - 1) as Quality)}
           onIncline={() => setQuality(q => Math.min(2, q + 1) as Quality)}
         />
-        <World speed={speed} quality={quality} />
+        <World speed={speed} quality={quality} onReady={onReady} />
       </Canvas>
       <SpeedControl speed={speed} onChange={setSpeed} />
     </div>

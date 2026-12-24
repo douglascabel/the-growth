@@ -1,7 +1,7 @@
 """Bake the floor's cement maps: python3 scripts/bake-cement.py (needs numpy and Pillow).
 
 Tileable, one tile is about 5 m. Mid-grey screed with cloudy patches; the darker blotches are
-made of fine pits and granular speckle, with a few pale scuffs. Writes public/textures/cement-*.
+made of fine pits and granular speckle, with a few pale scuffs. Writes src/assets/cement-*.
 """
 import numpy as np
 from PIL import Image
@@ -31,7 +31,7 @@ wash = band(1.5, 7, -.6)
 tone = .60 + .035 * wash + .022 * band(30, 260, -.4) + .012 * grain - .085 * blotch - .13 * pits + .06 * chips + .055 * scuff
 warm = .0018 * band(2, 14, -.5)
 rgb = np.stack([tone + warm, tone, tone - warm * .8], -1)
-Image.fromarray((np.clip(rgb, 0, 1) * 255).astype('u1')).save('public/textures/cement-color.webp', quality=82, method=6)
+Image.fromarray((np.clip(rgb, 0, 1) * 255).astype('u1')).save('src/assets/cement-color.webp', quality=82, method=6)
 rough = np.clip(.84 - .10 * scuff + .08 * pits - .05 * wash * (1 - blotch) + .02 * grain, .55, 1)
 h = -.9 * pits + .10 * grain + .5 * cloud * .3
 k = 1.1
@@ -39,5 +39,5 @@ nx, ny = (np.roll(h, 1, 1) - np.roll(h, -1, 1)) * k, (np.roll(h, -1, 0) - np.rol
 nz = np.ones_like(h); l = np.sqrt(nx**2 + ny**2 + 1)
 # Normal in RG, roughness in B: one texture for both.
 nrm = np.stack([nx / l * .5 + .5, ny / l * .5 + .5, rough], -1)
-Image.fromarray((np.clip(nrm, 0, 1) * 255).astype('u1')).resize((1024, 1024), Image.LANCZOS).save('public/textures/cement-normal-rough.webp', quality=88, method=6)
+Image.fromarray((np.clip(nrm, 0, 1) * 255).astype('u1')).resize((1024, 1024), Image.LANCZOS).save('src/assets/cement-normal-rough.webp', quality=88, method=6)
 print('mean tone', tone.mean().round(3))

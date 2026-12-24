@@ -1,7 +1,10 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { BAR, RIG, canReach, createSim, qRot, type Vec } from './growth-sim';
 import { createDynamics } from './growth-physics';
-import { GOLD_STOCK } from './gold-stock';
+import { GOLD_STOCK, STOCK_CLEAR } from './gold-stock';
+import { lightLingotGeometry, lingotGeometry } from './lingot-geometry';
+import { mergeStatic } from './merge-static';
 import { CABLE_LINKS, cableDistance } from './supply-cables';
 
 describe('supply cables', () => {
@@ -35,22 +38,61 @@ describe('supply cables', () => {
 });
 
 describe('idle gold', () => {
-  const placed = GOLD_STOCK.map(lot => lot.bars.map((b): Vec => {
-    const c = Math.cos(lot.yaw), k = Math.sin(lot.yaw);
-    return [lot.at[0] + b.p[0] * c + b.p[2] * k, b.p[1], lot.at[1] + b.p[2] * c - b.p[0] * k];
-  }));
-  it('stands out of the robot\'s reach, inside the hall and clear of the cables', () => {
-    for (const p of placed.flat()) {
+  it('lies out of the robot\'s reach, inside the hall and clear of the cables and the door', () => {
+    expect(GOLD_STOCK.length).toBeGreaterThan(1000);
+    for (const { p } of GOLD_STOCK) {
       expect(canReach(p, RIG)).toBe(false);
-      expect(Math.hypot(p[0], p[2])).toBeGreaterThan(4);
-      expect(Math.max(Math.abs(p[0]), Math.abs(p[2]))).toBeLessThan(6.85);
-      expect(cableDistance(p[0], p[2])).toBeGreaterThan(1);
-      expect(p[1]).toBeGreaterThan(BAR.H / 2 - .003);
+      expect(STOCK_CLEAR(p[0], p[2], 0)).toBe(true);
+      expect(cableDistance(p[0], p[2])).toBeGreaterThan(.3);
+      expect(p[1]).toBeGreaterThan(BAR.H / 2 - .004);
     }
   });
-  it('keeps its lots apart', () => {
-    placed.forEach((lot, i) => placed.slice(i + 1).forEach(other => {
-      for (const p of lot) for (const q of other) if (Math.hypot(p[0] - q[0], p[2] - q[2]) < BAR.L) throw new Error(`Lots overlap at ${p}`);
-    }));
+  it('surrounds the hall in disorder, with no neat stack anywhere', () => {
+    const quarters = [0, 0, 0, 0];
+    for (const { p } of GOLD_STOCK) quarters[(p[0] > 0 ? 1 : 0) + (p[2] > 0 ? 2 : 0)]!++;
+    expect(Math.min(...quarters)).toBeGreaterThan(100);
+    // Bars lie every way: far fewer than half end up flat with the stamp on top.
+    expect(GOLD_STOCK.filter(({ q }) => 1 - 2 * (q.x ** 2 + q.z ** 2) > .99).length / GOLD_STOCK.length).toBeLessThan(.5);
+  });
+});
+
+describe('light bar', () => {
+  it('fills the same outline as the full one, facing outwards', () => {
+    const light = lightLingotGeometry(), full = lingotGeometry();
+    light.computeBoundingBox(); full.computeBoundingBox();
+    expect(light.boundingBox!.max.distanceTo(full.boundingBox!.max)).toBeLessThan(.001);
+    expect(light.index!.count / 3).toBe(44);
+    const p = light.getAttribute('position'), n = light.getAttribute('normal'), v = [0, 1, 2].map(() => new THREE.Vector3()), at = light.index!;
+    for (let t = 0; t < at.count; t += 3) {
+      v.forEach((x, k) => x.fromBufferAttribute(p, at.getX(t + k)));
+      const face = v[1]!.clone().sub(v[0]!).cross(v[2]!.clone().sub(v[0]!)).normalize();
+      for (let k = 0; k < 3; k++) expect(face.dot(new THREE.Vector3().fromBufferAttribute(n, at.getX(t + k)))).toBeGreaterThan(.25);
+    }
+  });
+});
+
+describe('merging still parts', () => {
+  it('keeps every triangle in place and leaves moving parts free', () => {
+    const root = new THREE.Group(), joint = new THREE.Group(), red = () => new THREE.MeshStandardMaterial({ color: 'red' });
+    const add = (to: THREE.Object3D, x: number) => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), red()); m.position.x = x; to.add(m); return m; };
+    root.position.y = 3; joint.position.x = 10; root.add(joint);
+    add(root, 0); add(root, 2).scale.x = -1; add(joint, 1); add(joint, 4);
+    const undo = mergeStatic(root, o => o === joint);
+    const drawn = () => { const out: THREE.Mesh[] = []; root.traverse(o => { if ((o as THREE.Mesh).isMesh && o.layers.mask) out.push(o as THREE.Mesh); }); return out; };
+    expect(drawn().length).toBe(2);
+    joint.position.x = 20;
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(drawn().find(m => m.parent === joint)!);
+    expect([box.min.x, box.max.x, box.min.y]).toEqual([20.5, 24.5, 2.5]);
+    undo();
+    expect(drawn().length).toBe(4);
+  });
+  it('keeps painted vertices, and leaves unpainted ones white', () => {
+    const root = new THREE.Group(), material = new THREE.MeshStandardMaterial({ vertexColors: true }), painted = new THREE.BoxGeometry(), plain = new THREE.BoxGeometry();
+    painted.setAttribute('color', new THREE.BufferAttribute(new Float32Array(24 * 4).fill(.5), 4));
+    root.add(new THREE.Mesh(painted, material), new THREE.Mesh(plain, material));
+    mergeStatic(root);
+    const color = (root.children[2] as THREE.Mesh).geometry.getAttribute('color');
+    expect([color.getX(0), color.getZ(23), color.getX(24), color.getZ(47)]).toEqual([.5, .5, 1, 1]);
   });
 });

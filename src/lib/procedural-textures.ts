@@ -9,23 +9,34 @@ function makeNoise(seed: number) {
   for (let i = size - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [perm[i], perm[j]] = [perm[j]!, perm[i]!]; }
   for (let i = 0; i < size; i++) perm[i + size] = perm[i]!;
   const fade = (t: number) => t * t * (3 - 2 * t);
-  /** Tileable 2D value noise with integer `period` cells across the tile. */
-  const noise = (x: number, y: number, period: number) => {
-    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    const w = (a: number) => ((a % period) + period) % period;
-    const v = (i: number, j: number) => values[perm[(perm[w(i) & 255]! + w(j)) & 255]!]!;
-    const u = fade(xf), t = fade(yf);
-    const a = v(xi, yi), b = v(xi + 1, yi), c = v(xi, yi + 1), d = v(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * t + (a - b - c + d) * u * t;
+  /**
+   * Fractal value noise over a whole picture, tileable across [0,1): `octaves` layers from `base` cells
+   * up. Coordinates come per column and per row, so each column's lattice cells and blends
+   * are worked out once, not again for every pixel.
+   */
+  const field = (us: ArrayLike<number>, vs: ArrayLike<number>, base: number, octaves: number, gain = .5) => {
+    const W = us.length, H = vs.length, out = new Float32Array(W * H), x0 = new Int32Array(W), x1 = new Int32Array(W), fx = new Float32Array(W);
+    let amp = 1, norm = 0, f = base;
+    for (let o = 0; o < octaves; o++) {
+      const w = (a: number) => ((a % f) + f) % f;
+      for (let x = 0; x < W; x++) { const t = us[x]! * f, i = Math.floor(t); x0[x] = perm[w(i) & 255]!; x1[x] = perm[w(i + 1) & 255]!; fx[x] = fade(t - i); }
+      for (let y = 0; y < H; y++) {
+        const t = vs[y]! * f, j = Math.floor(t), j0 = w(j), j1 = w(j + 1), fy = fade(t - j), row = y * W;
+        for (let x = 0; x < W; x++) {
+          const p = x0[x]!, q = x1[x]!, a = values[perm[(p + j0) & 255]!]!, b = values[perm[(q + j0) & 255]!]!, c = values[perm[(p + j1) & 255]!]!, d = values[perm[(q + j1) & 255]!]!;
+          const head = a + (b - a) * fx[x]!, foot = c + (d - c) * fx[x]!;
+          out[row + x] = out[row + x]! + amp * (head + (foot - head) * fy);
+        }
+      }
+      norm += amp; amp *= gain; f *= 2;
+    }
+    for (let i = 0; i < out.length; i++) out[i] = out[i]! / norm;
+    return out;
   };
-  /** Fractal sum over `octaves`, tileable across a [0,1) square. */
-  const fbm = (x: number, y: number, base: number, octaves: number, gain = .5) => {
-    let sum = 0, amp = 1, norm = 0, f = base;
-    for (let o = 0; o < octaves; o++) { sum += amp * noise(x * f, y * f, f); norm += amp; amp *= gain; f *= 2; }
-    return sum / norm;
-  };
-  return { fbm, rand };
+  return { field, rand };
 }
+/** Pixel positions 0 to 1 across a tile. */
+const ramp = (size: number, map: (t: number) => number = t => t) => Float64Array.from({ length: size }, (_, i) => map(i / size));
 
 function canvas(size: number) {
   const c = document.createElement("canvas");
@@ -44,10 +55,10 @@ function texture(c: HTMLCanvasElement, srgb: boolean, repeat: number) {
 /** Tangent-space normal map from a tileable height field. */
 function normalMap(height: Float32Array, size: number, strength: number, repeat: number) {
   const { c, g, img } = canvas(size);
-  const at = (x: number, y: number) => height[((y + size) % size) * size + ((x + size) % size)]!;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const dx = (at(x + 1, y) - at(x - 1, y)) * strength, dy = (at(x, y + 1) - at(x, y - 1)) * strength;
-    const n = Math.hypot(dx, dy, 1), i = (y * size + x) * 4;
+    const row = y * size, dx = (height[row + (x + 1) % size]! - height[row + (x + size - 1) % size]!) * strength;
+    const dy = (height[(y + 1) % size * size + x]! - height[(y + size - 1) % size * size + x]!) * strength;
+    const n = Math.sqrt(dx * dx + dy * dy + 1), i = (row + x) * 4;
     img.data[i] = (-dx / n * .5 + .5) * 255; img.data[i + 1] = (dy / n * .5 + .5) * 255; img.data[i + 2] = (1 / n * .5 + .5) * 255; img.data[i + 3] = 255;
   }
   g.putImageData(img, 0, 0);
@@ -58,11 +69,11 @@ export type SurfaceMaps = { map: THREE.Texture; roughnessMap: THREE.Texture; nor
 
 /** Grey asphalt with bitumen sheen and light chippings. */
 export function asphaltMaps(size = 512, repeat = 30): SurfaceMaps {
-  const { fbm, rand } = makeNoise(31);
+  const { field, rand } = makeNoise(31), at = ramp(size), fine = field(at, at, 64, 3), broad = field(at, at, 4, 4);
   const height = new Float32Array(size * size), color = canvas(size), rough = canvas(size);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const u = x / size, v = y / size, i = y * size + x, k = i * 4;
-    const g = fbm(u, v, 64, 3), c = fbm(u, v, 4, 4);
+    const i = y * size + x, k = i * 4;
+    const g = fine[i]!, c = broad[i]!;
     const chip = rand() > .93 ? .18 : 0, tone = .24 + (g - .5) * .12 + (c - .5) * .08 + chip;
     height[i] = g + chip * 2;
     color.img.data[k] = tone * 255; color.img.data[k + 1] = tone * 252; color.img.data[k + 2] = tone * 250; color.img.data[k + 3] = 255;
@@ -75,13 +86,14 @@ export function asphaltMaps(size = 512, repeat = 30): SurfaceMaps {
 
 /** Paris pavement: pale stone slabs in running courses. */
 export function pavementMaps(size = 512, repeat = 12): SurfaceMaps {
-  const { fbm } = makeNoise(53);
+  const { field } = makeNoise(53), at = ramp(size), grain = field(at, at, 16, 4);
+  const slabs = [0, .25].map(shift => field(ramp(size, u => Math.floor(u * 2 + shift) / 2 + .1), ramp(size, v => Math.floor(v * 4) / 4 + .1), 2, 1));
   const height = new Float32Array(size * size), color = canvas(size), rough = canvas(size);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const u = x / size, v = y / size, i = y * size + x, k = i * 4;
     const row = Math.floor(v * 4), shift = row % 2 ? .25 : 0, uu = (u + shift) * 2 % 1, vv = v * 4 % 1;
     const edge = Math.min(uu * size / 2, vv * size / 4, (1 - uu) * size / 2, (1 - vv) * size / 4), joint = edge < 1.5 ? 1 : 0;
-    const n = fbm(u, v, 16, 4), slab = fbm(Math.floor(u * 2 + shift) / 2 + .1, row / 4 + .1, 2, 1);
+    const n = grain[i]!, slab = slabs[row % 2]![i]!;
     const tone = .66 + (n - .5) * .14 + (slab - .5) * .1 - joint * .3;
     height[i] = n * .4 - joint;
     color.img.data[k] = tone * 240; color.img.data[k + 1] = tone * 234; color.img.data[k + 2] = tone * 222; color.img.data[k + 3] = 255;
@@ -94,11 +106,11 @@ export function pavementMaps(size = 512, repeat = 12): SurfaceMaps {
 
 /** White-painted plaster with a faint trowelled unevenness. */
 export function plasterMaps(size = 512, repeat = 3): SurfaceMaps {
-  const { fbm } = makeNoise(97);
+  const { field } = makeNoise(97), at = ramp(size), trowel = field(at, at, 8, 5);
   const height = new Float32Array(size * size), color = canvas(size), rough = canvas(size);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const u = x / size, v = y / size, i = y * size + x, k = i * 4;
-    const n = fbm(u, v, 8, 5), tone = .93 + (n - .5) * .05;
+    const i = y * size + x, k = i * 4;
+    const n = trowel[i]!, tone = .93 + (n - .5) * .05;
     height[i] = n;
     color.img.data[k] = tone * 246; color.img.data[k + 1] = tone * 244; color.img.data[k + 2] = tone * 238; color.img.data[k + 3] = 255;
     rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = (.86 + (n - .5) * .1) * 255; rough.img.data[k + 3] = 255;
@@ -111,13 +123,14 @@ export function plasterMaps(size = 512, repeat = 3): SurfaceMaps {
 export const ASHLAR_TILE = 2.7;
 /** Paris limestone: 45 cm courses with staggered joints, each block its own shade, faintly streaked. */
 export function ashlarMaps(size = 1024): SurfaceMaps {
-  const { fbm, rand } = makeNoise(73), courses = 6, blocks = 3;
+  const { field, rand } = makeNoise(73), courses = 6, blocks = 3, at = ramp(size);
+  const grains = field(at, at, 48, 3), stains = field(at, at, 3, 4), streaks = field(ramp(size, u => u * 3 % 1), ramp(size, v => v * .5), 24, 2);
   const shade = Array.from({ length: courses * blocks }, () => rand());
   const height = new Float32Array(size * size), color = canvas(size), rough = canvas(size);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const u = x / size, v = y / size, i = y * size + x, k = i * 4, row = Math.floor(v * courses), uu = (u * blocks + (row % 2) * .5) % blocks, col = Math.floor(uu);
     const fx = uu - col, fy = v * courses - row, edge = Math.min(Math.min(fx, 1 - fx) * size / blocks, Math.min(fy, 1 - fy) * size / courses), joint = Math.max(0, 1 - edge / 2.4);
-    const grain = fbm(u, v, 48, 3) - .5, stain = fbm(u, v, 3, 4) - .5, streak = fbm(u * 3 % 1, v * .5, 24, 2) - .5;
+    const grain = grains[i]! - .5, stain = stains[i]! - .5, streak = streaks[i]! - .5;
     const tone = .93 + (shade[row * blocks + col]! - .5) * .09 + grain * .1 + stain * .16 + streak * .05 - joint * .26;
     height[i] = grain * .5 - joint * 1.6;
     color.img.data[k] = tone * 255; color.img.data[k + 1] = tone * 252; color.img.data[k + 2] = tone * 247; color.img.data[k + 3] = 255;
@@ -206,11 +219,11 @@ export function zincTexture() {
  * a slightly uneven satin sheen, with the odd dust speck. Tileable; pair with clearcoat.
  */
 export function paintMaps(size = 512, repeat = 6): { roughnessMap: THREE.Texture; normalMap: THREE.Texture } {
-  const { fbm, rand } = makeNoise(131);
+  const { field, rand } = makeNoise(131), at = ramp(size), peels = field(at, at, 24, 3, .45), sheens = field(at, at, 3, 3);
   const height = new Float32Array(size * size), rough = canvas(size);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const u = x / size, v = y / size, i = y * size + x, k = i * 4;
-    const peel = fbm(u, v, 24, 3, .45), sheen = fbm(u, v, 3, 3);
+    const i = y * size + x, k = i * 4;
+    const peel = peels[i]!, sheen = sheens[i]!;
     height[i] = peel;
     const r = .42 + (sheen - .5) * .14 + (peel - .5) * .06 + (rand() > .9985 ? .3 : 0);
     rough.img.data[k] = rough.img.data[k + 1] = rough.img.data[k + 2] = Math.min(255, r * 255); rough.img.data[k + 3] = 255;
@@ -221,7 +234,6 @@ export function paintMaps(size = 512, repeat = 6): { roughnessMap: THREE.Texture
 
 /** Slow ripples of drawn window glass, for the panes' reflections. */
 export function oldGlassNormal(size = 256) {
-  const { fbm } = makeNoise(211), height = new Float32Array(size * size);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) height[y * size + x] = fbm(x / size, y / size, 3, 2) * 18;
-  return normalMap(height, size, 1, 1);
+  const at = ramp(size);
+  return normalMap(makeNoise(211).field(at, at, 3, 2).map(h => h * 18), size, 1, 1);
 }

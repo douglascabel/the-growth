@@ -148,7 +148,7 @@ function maskedBlur(values, mask, r) {
 // 8-bit height, 128 = the flat top. Three's bumpMap only uses its gradient.
 const heightPixels = new Uint8Array(TEX_W * TEX_H);
 for (let k = 0; k < relief.length; k++) heightPixels[k] = Math.max(0, Math.min(255, Math.round(128 + (relief[k] / span) * 127)));
-writePng(OUT + "gold-bar-relief.png", heightPixels, TEX_W, TEX_H);
+writePng("src/assets/gold-bar-relief.png", heightPixels, TEX_W, TEX_H);
 
 // Cavity: how far a pixel sits below its blurred surroundings, so recessed strokes darken.
 const blurred = boxBlur(boxBlur(relief, 6), 6);
@@ -157,7 +157,7 @@ for (let k = 0; k < relief.length; k++) {
   const depth = Math.max(0, blurred[k] - relief[k]) / span;
   cavity[k] = Math.round(255 * Math.max(0.35, 1 - 1.6 * depth));
 }
-writePng(OUT + "gold-bar-cavity.png", cavity, TEX_W, TEX_H);
+writePng("src/assets/gold-bar-cavity.png", cavity, TEX_W, TEX_H);
 console.log(`maps: ${TEX_W}x${TEX_H}, relief span ${(span * 1000).toFixed(3)} mm`);
 
 function boxBlur(src, r) {

@@ -5,6 +5,7 @@ import { SHOP_KINDS, WINDOW_KINDS, haussmannTerrace } from "@/lib/haussmann";
 import { CAR_STYLES, carModel, contactShadow } from "@/lib/parked-cars";
 import { ashlarMaps, asphaltMaps, pavementMaps, railingTexture, shopAtlas, windowAtlas, zincTexture } from "@/lib/procedural-textures";
 import { HALL, WALL_T } from "./GalleryRoom";
+import Still from "./Still";
 
 /** Street layout in metres from the hall's centre. */
 const PAVEMENT = 6, CARRIAGEWAY = 11;
@@ -156,42 +157,45 @@ const tyreMat = new THREE.MeshStandardMaterial({ color: "#131313", roughness: .9
 const rimMat = new THREE.MeshStandardMaterial({ color: "#a9abad", metalness: 1, roughness: .28, side: THREE.DoubleSide });
 /** Paris car colours: mostly greys, blacks and whites. */
 const PAINTS = ["#1a1c1f", "#8f9396", "#e4e3de", "#4c5156", "#22304a", "#c9cbcb", "#5e1a1c", "#2f3a36", "#e8e6df", "#6f7377"];
-type Parked = { x: number; z: number; yaw: number; colour: string };
+type Parked = { street: number; x: number; z: number; yaw: number; colour: string };
 
-/** Every parked car of one model, instanced. */
-function Cars({ model, plate, cars }: { model: keyof typeof CAR_STYLES; plate: string; cars: Parked[] }) {
+/** Every parked car of one model, instanced street by street so a street out of view costs nothing. */
+function Cars({ model, plate, cars: all }: { model: keyof typeof CAR_STYLES; plate: string; cars: Parked[] }) {
   const parts = useMemo(() => {
     const m = carModel(model, plate), pose = new THREE.Object3D(), pool = new THREE.PlaneGeometry(m.length + .7, 2.7).rotateX(-Math.PI / 2);
-    const make = (geometry: THREE.BufferGeometry, material: THREE.Material, y: number, shadow: boolean) => {
+    const poolMat = new THREE.MeshBasicMaterial({ map: contactShadow(), color: "#000000", transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    return [0, 1, 2].map(street => all.filter(c => c.street === street)).filter(cars => cars.length).flatMap(cars => {
+    const make = (geometry: THREE.BufferGeometry, material: THREE.Material, y: number) => {
       const mesh = new THREE.InstancedMesh(geometry, material, cars.length);
       cars.forEach((c, i) => { pose.position.set(c.x, y, c.z); pose.rotation.set(0, c.yaw, 0); pose.updateMatrix(); mesh.setMatrixAt(i, pose.matrix); });
-      mesh.castShadow = mesh.receiveShadow = shadow; mesh.computeBoundingSphere();
+      mesh.computeBoundingSphere();
       return mesh;
     };
-    const body = make(m.body, m.paint, -.02, true);
+    const body = make(m.body, m.paint, -.02);
     cars.forEach((c, i) => body.setColorAt(i, new THREE.Color(c.colour)));
-    return [body, make(m.rubber, tyreMat, -.02, false), make(m.rims, rimMat, -.02, false),
-      make(pool, new THREE.MeshBasicMaterial({ map: contactShadow(), color: "#000000", transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), -.012, false)];
-  }, [model, plate, cars]);
+    return [body, make(m.rubber, tyreMat, -.02), make(m.rims, rimMat, -.02),
+      make(pool, poolMat, -.012)];
+    });
+  }, [model, plate, all]);
   useEffect(() => () => { parts.forEach(mesh => { mesh.geometry.dispose(); mesh.dispose(); }); }, [parts]);
   return <group>{parts.map((mesh, i) => <primitive key={i} object={mesh} />)}</group>;
 }
 /** Cars along the kerbs, nose to tail with the odd gap, split by model. */
 function parkedCars(): Record<keyof typeof CAR_STYLES, Parked[]> {
   const rand = seeded(29), out: Record<keyof typeof CAR_STYLES, Parked[]> = { hatch: [], saloon: [], van: [] };
-  const row = (from: number, to: number, place: (t: number) => { x: number; z: number; yaw: number }) => {
+  const row = (street: number, from: number, to: number, place: (t: number) => { x: number; z: number; yaw: number }) => {
     for (let t = from; t < to - 4.6;) {
       const r = rand(), model = r > .84 ? "van" : r > .45 ? "hatch" : "saloon", L = CAR_STYLES[model].L;
-      if (rand() > .2) { const p = place(t + L / 2); out[model].push({ x: p.x + (rand() - .5) * .08, z: p.z + (rand() - .5) * .08, yaw: p.yaw + (rand() - .5) * .03 + (rand() > .85 ? Math.PI : 0), colour: PAINTS[Math.floor(rand() * PAINTS.length)]! }); }
+      if (rand() > .2) { const p = place(t + L / 2); out[model].push({ street, x: p.x + (rand() - .5) * .08, z: p.z + (rand() - .5) * .08, yaw: p.yaw + (rand() - .5) * .03 + (rand() > .85 ? Math.PI : 0), colour: PAINTS[Math.floor(rand() * PAINTS.length)]! }); }
       t += L + .7 + rand() * .8;
     }
   };
   const near = NEAR_KERB + 1.15, far = FAR_KERB - 1.15;
-  row(-NEAR_KERB + 1, NEAR_KERB, t => ({ x: t, z: near, yaw: 0 }));
-  row(-FAR_KERB + 4, FAR_KERB - 4, t => ({ x: t, z: far, yaw: Math.PI }));
+  row(0, -NEAR_KERB + 1, NEAR_KERB, t => ({ x: t, z: near, yaw: 0 }));
+  row(0, -FAR_KERB + 4, FAR_KERB - 4, t => ({ x: t, z: far, yaw: Math.PI }));
   for (const s of [-1, 1]) {
-    row(-14, NEAR_KERB - 2, t => ({ x: s * near, z: t, yaw: s * Math.PI / 2 }));
-    row(-20, FAR_KERB - 5, t => ({ x: s * far, z: t, yaw: -s * Math.PI / 2 }));
+    row(s < 0 ? 1 : 2, -14, NEAR_KERB - 2, t => ({ x: s * near, z: t, yaw: s * Math.PI / 2 }));
+    row(s < 0 ? 1 : 2, -20, FAR_KERB - 5, t => ({ x: s * far, z: t, yaw: -s * Math.PI / 2 }));
   }
   return out;
 }
@@ -232,7 +236,7 @@ export default function ParisStreet() {
     ...[-1, 1].flatMap((s): [number, number, number, number][] => [[s * NEAR_KERB, 0, .15, 2 * NEAR_KERB], [s * FAR_KERB, -10, .15, 2 * FAR_KERB + 20]]),
   ];
   return (
-    <group>
+    <Still>
       <mesh rotation-x={-Math.PI / 2} position={[0, -.02, 0]} receiveShadow>
         <planeGeometry args={[220, 220]} />
         <meshStandardMaterial {...ground.asphalt} color="#9a9a98" />
@@ -264,6 +268,6 @@ export default function ParisStreet() {
       {(Object.keys(cars) as (keyof typeof cars)[]).map(k => <Cars key={k} model={k} plate={PLATES[k]} cars={cars[k]} />)}
       {/* Granite kerbs. */}
       {kerbs.map(([x, z, w, d], i) => <mesh key={`k${i}`} position={[x, .02, z]} receiveShadow><boxGeometry args={[w, .1, d]} /><meshStandardMaterial color="#b9b4aa" roughness={.8} /></mesh>)}
-    </group>
+    </Still>
   );
 }

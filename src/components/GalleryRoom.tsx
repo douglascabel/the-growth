@@ -2,6 +2,8 @@ import { useMemo } from "react";
 import * as THREE from "three";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
 import { useTexture } from "@react-three/drei";
+import { cementColorUrl, cementSurfaceUrl } from "@/lib/scene-assets";
+import Still from "./Still";
 import { oldGlassNormal, plasterMaps } from "@/lib/procedural-textures";
 
 /** Hall half-width and wall height in metres; the gable ridge rises to RIDGE. */
@@ -184,6 +186,7 @@ function TrackSpot({ at, target, shadow = false }: { at: [number, number, number
       light.shadow.bias = -.0004;
       light.shadow.normalBias = .01;
       light.shadow.radius = 6;
+      light.shadow.autoUpdate = false; // ShadowPacer decides when
     }
     light.position.set(...at);
     light.target.position.set(...target);
@@ -235,7 +238,7 @@ const CEMENT_TILE = 5.2;
  * time turned and at another scale, so it never visibly repeats across the hall.
  */
 function useCement() {
-  const [map, surface] = useTexture([`${import.meta.env.BASE_URL}textures/cement-color.webp`, `${import.meta.env.BASE_URL}textures/cement-normal-rough.webp`]) as [THREE.Texture, THREE.Texture];
+  const [map, surface] = useTexture([cementColorUrl, cementSurfaceUrl]) as [THREE.Texture, THREE.Texture];
   return useMemo(() => {
     map.colorSpace = THREE.SRGBColorSpace;
     for (const texture of [map, surface]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.setScalar(2 * HALL / CEMENT_TILE); texture.anisotropy = 16; }
@@ -282,7 +285,7 @@ export default function GalleryRoom() {
   // Roof boards either side of a skylight strip, measured down the slope from the ridge.
   const roofStrips: [number, number, boolean][] = [[0, 1.6, false], [1.6, 3.8, true], [3.8, run, false]];
   return (
-    <group>
+    <Still>
       <mesh rotation-x={-Math.PI / 2} receiveShadow material={floor}>
         <planeGeometry args={[2 * HALL, 2 * HALL]} />
       </mesh>
@@ -321,6 +324,6 @@ export default function GalleryRoom() {
           )))}
         </group>
       ))}
-    </group>
+    </Still>
   );
 }
