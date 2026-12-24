@@ -45,7 +45,7 @@ function Index() {
       <Suspense fallback={null}><GrowthScene onReady={reveal} /></Suspense>
       <Curtain open={ready} />
       <TitleCard />
-      <p className="pointer-events-none absolute bottom-5 left-6 text-xs text-gold [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]">
+      <p className="pointer-events-none absolute bottom-20 left-6 sm:bottom-5 text-xs text-gold [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]">
         Drag to orbit · scroll or pinch to zoom
       </p>
     </main>
