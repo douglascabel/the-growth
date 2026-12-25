@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
 import { useTexture } from "@react-three/drei";
 import { cementColorUrl, cementSurfaceUrl } from "@/lib/scene-assets";
+import { daylightField, daylit, type Opening as Daylight } from "@/lib/daylight";
 import Still from "./Still";
 import { oldGlassNormal, plasterMaps } from "@/lib/procedural-textures";
 
@@ -56,8 +57,8 @@ const steel = new THREE.MeshStandardMaterial({ color: "#23272a", metalness: .7, 
  * however clear the pane, which ordinary transparency would fade away.
  */
 const glass = new THREE.MeshPhysicalMaterial({
-  color: "#dcebe4", metalness: 0, roughness: .02, transparent: true, opacity: .07,
-  envMapIntensity: 1.2, ior: 1.52, side: THREE.DoubleSide, depthWrite: false,
+  color: "#dcebe4", metalness: 0, roughness: .02, transparent: true, opacity: .035,
+  envMapIntensity: .55, ior: 1.52, side: THREE.DoubleSide, depthWrite: false,
 });
 glass.onBeforeCompile = (shader) => {
   shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
@@ -66,12 +67,12 @@ glass.onBeforeCompile = (shader) => {
       mirrored += clearcoatSpecularDirect + clearcoatSpecularIndirect;
     #endif
     float glint = clamp( max( mirrored.r, max( mirrored.g, mirrored.b ) ), 0.0, 1.0 );
-    float facing = abs( dot( normalize( vViewPosition ), normal ) );
+    float facing = min( abs( dot( normalize( vViewPosition ), normal ) ), 1.0 ); // above 1, pow() below is not a number
     diffuseColor.a = clamp( opacity + 0.9 * pow( 1.0 - facing, 4.0 ) + glint * 0.6, 0.0, 0.92 );
     #include <opaque_fragment>`);
 };
-/** The street as seen from the middle of the hall, photographed once by HallReflections for the sandblasted panes. */
-export const STREET_EYE = new THREE.Vector3(0, 1.5, 0);
+/** The street as seen from the middle of the hall, photographed by DaylightChain for the sandblasted panes. */
+export const STREET_EYE = new THREE.Vector3(0, 1.5, 0), HALL_EYE = new THREE.Vector3(.55, 1.35, .35);
 export const streetView: { value: THREE.CubeTexture | null } = { value: null };
 /** Panes are sandblasted up to here: the windows' two lower rows, and the glass of the entrance doors. */
 const FROST_TOP = WIN.sill + 1.8;
@@ -210,7 +211,7 @@ function LinearPendant({ x }: { x: number }) {
 /** Spot on a ceiling track: a small black cylinder aimed at `target`, warm and narrow. */
 function TrackSpot({ at, target, shadow = false }: { at: [number, number, number]; target: [number, number, number]; shadow?: boolean }) {
   const { light, quaternion } = useMemo(() => {
-    const light = new THREE.SpotLight("#ffdcb4", shadow ? 260 : 34, 16, shadow ? .31 : .36, .8, 2);
+    const light = new THREE.SpotLight("#ffdcb4", shadow ? 165 : 30, 16, shadow ? .31 : .36, .8, 2);
     if (shadow) {
       light.castShadow = true;
       light.shadow.mapSize.set(2048, 2048);
@@ -263,34 +264,64 @@ function Beam({ a, b, size = .09 }: { a: [number, number, number]; b: [number, n
   );
 }
 
-/** Metres of floor covered by one tile of the cement maps. */
-const CEMENT_TILE = 5.2;
+/** Metres of floor covered by the scanned slab. */
+const CEMENT_TILE = 2.5;
 /**
- * The floor: one pour of matte cement with worn, pitted patches. The tile is laid twice, the second
- * time turned and at another scale, so it never visibly repeats across the hall.
+ * The floor: a scan of a real hand-trowelled cement slab, matte and in one pour. So that no trowel
+ * mark is ever seen twice, each patch of floor shows another part of the scan, and patches melt into
+ * each other along soft, irregular borders; broad, faint clouds lie over it all.
  */
 function useCement() {
   const [map, surface] = useTexture([cementColorUrl, cementSurfaceUrl]) as [THREE.Texture, THREE.Texture];
   return useMemo(() => {
     map.colorSpace = THREE.SRGBColorSpace;
     for (const texture of [map, surface]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.setScalar(2 * HALL / CEMENT_TILE); texture.anisotropy = 16; }
-    const material = new THREE.MeshStandardMaterial({ map, normalMap: surface, normalScale: new THREE.Vector2(.55, .55), roughness: 1, metalness: 0, color: "#87807a" });
+    const material = new THREE.MeshStandardMaterial({ map, normalMap: surface, normalScale: new THREE.Vector2(.8, .8), roughness: 1, metalness: 0 });
     material.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>
+          float slabHash( vec2 p ) { p = fract( p * vec2( 123.34, 456.21 ) ); p += dot( p, p + 45.32 ); return fract( p.x * p.y ); }
+          float slabNoise( vec2 p ) {
+            vec2 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f );
+            return mix( mix( slabHash( i ), slabHash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( slabHash( i + vec2( 0.0, 1.0 ) ), slabHash( i + 1.0 ), f.x ), f.y );
+          }`)
         .replace("#include <map_fragment>", `
-          vec2 turned = mat2( 0.788, 0.616, -0.616, 0.788 ) * vMapUv * 0.37 + 0.31;
-          vec3 near = texture2D( map, vMapUv ).rgb, wide = texture2D( map, turned ).rgb;
-          diffuseColor.rgb *= near * mix( vec3( 1.0 ), wide / 0.30, 0.75 );`)
-        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = roughness * texture2D( normalMap, vNormalMapUv ).b;")
+          vec2 slabDx = dFdx( vMapUv ), slabDy = dFdy( vMapUv );
+          float slabPart = 8.0 * ( 0.75 * slabNoise( vMapUv * 0.9 ) + 0.25 * slabNoise( vMapUv * 3.1 + 7.0 ) ), slabIndex = floor( slabPart );
+          vec2 slabA = vMapUv + fract( slabIndex * vec2( 0.618, 0.377 ) ), slabB = vMapUv + fract( ( slabIndex + 1.0 ) * vec2( 0.618, 0.377 ) );
+          vec3 cementA = textureGrad( map, slabA, slabDx, slabDy ).rgb, cementB = textureGrad( map, slabB, slabDx, slabDy ).rgb;
+          // The lighter of the two keeps the upper hand, so borders follow the marks in the cement.
+          float slabMix = smoothstep( 0.25, 0.75, slabPart - slabIndex + 1.5 * ( dot( cementB - cementA, vec3( 1.0 ) ) ) );
+          float slabCloud = 0.86 + 0.28 * slabNoise( vMapUv * 0.37 + 3.0 ) * slabNoise( vMapUv * 0.8 + 11.0 ) + 0.1 * slabNoise( vMapUv * 0.21 );
+          diffuseColor.rgb *= mix( cementA, cementB, slabMix ) * slabCloud;`)
+        .replace("#include <roughnessmap_fragment>", `
+          vec3 slabSurface = mix( textureGrad( normalMap, slabA, slabDx, slabDy ).rgb, textureGrad( normalMap, slabB, slabDx, slabDy ).rgb, slabMix );
+          float roughnessFactor = roughness * slabSurface.b;`)
         // Blue carries roughness, so the normal's height is rebuilt from the other two channels.
         .replace("#include <normal_fragment_maps>", `
-          vec3 mapN; mapN.xy = ( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0 ) * normalScale;
+          vec3 mapN; mapN.xy = ( slabSurface.xy * 2.0 - 1.0 ) * normalScale;
           mapN.z = sqrt( max( 0.0, 1.0 - dot( mapN.xy, mapN.xy ) ) );
           normal = normalize( tbn * mapN );`);
     };
     return material;
   }, [map, surface]);
 }
+/** Every opening daylight comes through: the windows' clear and sandblasted parts, and the two skylights. */
+export function daylightOpenings(): Daylight[] {
+  const out: Daylight[] = [], up = new THREE.Vector3(0, 1, 0);
+  for (const n of [new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1)]) {
+    const along = new THREE.Vector3().crossVectors(up, n);
+    for (const x of WINDOW_CENTRES) for (const [a, b, frosted] of [[WIN.sill, FROST_TOP, true], [FROST_TOP, WIN.sill + WIN.h - .2, false]] as const)
+      out.push({ c: n.clone().multiplyScalar(-HALL).addScaledVector(along, x).setY((a + b) / 2), u: along.clone().multiplyScalar(WIN.w / 2), v: up.clone().multiplyScalar((b - a) / 2), n, frosted });
+  }
+  const slope = Math.atan2(RIDGE - WALL_H, HALL);
+  for (const side of [-1, 1]) {
+    const down = new THREE.Vector3(side * Math.cos(slope), -Math.sin(slope), 0);
+    out.push({ c: new THREE.Vector3(0, RIDGE, 0).addScaledVector(down, 2.7), u: down.clone().multiplyScalar(1.1), v: new THREE.Vector3(0, 0, HALL), n: new THREE.Vector3(-side * Math.sin(slope), -Math.cos(slope), 0) });
+  }
+  return out;
+}
+
 /**
  * A 14 m square exhibition hall in a Paris courtyard building: matte cement slab,
  * plastered walls with arched steel windows on every side, and a pitched timber roof on
@@ -301,7 +332,7 @@ export default function GalleryRoom() {
   const floor = useCement();
   const walls = useMemo(() => {
     const plaster = plasterMaps(512, .35);
-    const material = new THREE.MeshStandardMaterial({ ...plaster, normalScale: new THREE.Vector2(.3, .3), color: "#efece4", roughness: 1 });
+    const material = new THREE.MeshStandardMaterial({ ...plaster, normalScale: new THREE.Vector2(.3, .3), color: "#efece4", roughness: 1, shadowSide: THREE.FrontSide });
     return { material, long: wallGeometry(2 * HALL + 2 * WALL_T, WINDOWS), front: wallGeometry(2 * HALL + 2 * WALL_T, ENTRANCE), gable: gableGeometry() };
   }, []);
   const timber = useMemo(() => {
@@ -313,6 +344,9 @@ export default function GalleryRoom() {
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 4);
     return new THREE.MeshStandardMaterial({ map: t, roughness: .85, side: THREE.DoubleSide });
   }, []);
+  useMemo(() => {
+    daylit([floor, walls.material, timber], daylightField(daylightOpenings(), new THREE.Vector3(-HALL, 0, -HALL), new THREE.Vector3(HALL, RIDGE, HALL), HALL_EYE));
+  }, [floor, walls, timber]);
   const slope = Math.atan2(RIDGE - WALL_H, HALL), run = Math.hypot(RIDGE - WALL_H, HALL + .4);
   // Roof boards either side of a skylight strip, measured down the slope from the ridge.
   const roofStrips: [number, number, boolean][] = [[0, 1.6, false], [1.6, 3.8, true], [3.8, run, false]];

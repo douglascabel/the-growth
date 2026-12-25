@@ -73,3 +73,5 @@ bun run dev
 ## Credits
 
 Concept and artwork: Filipe Vilas-Boas & Douglas Cabel. KUKA is a trademark of KUKA AG, which is not affiliated with this work.
+
+The cement floor is based on ["Brushed Concrete"](https://polyhaven.com/a/brushed_concrete), a photographic scan by Dario Barresi and Dimitrios Savva for Poly Haven (CC0).

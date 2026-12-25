@@ -1,17 +1,18 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader, DRACO_GLTF_CONFIG } from "three/examples/jsm/loaders/DRACOLoader.js";
-import { Environment, OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
+import { OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { SMAAPreset, ToneMappingMode } from "postprocessing";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
+import { photographSunScreen, screenSun } from "@/lib/sun-screen";
 import { mergeStatic } from "@/lib/merge-static";
 import { paintMaps } from "@/lib/procedural-textures";
-import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl, skyUrl } from "@/lib/scene-assets";
-import GalleryRoom, { STREET_EYE, streetView } from "./GalleryRoom";
+import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl } from "@/lib/scene-assets";
+import GalleryRoom, { HALL_EYE, STREET_EYE, streetView } from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
 import GoldStock from "./GoldStock";
 import SupplyCables from "./SupplyCables";
@@ -254,6 +255,7 @@ function Bars({ sim, geometry, material }: { sim: ReturnType<typeof createSim>; 
 function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
+  const gl = useThree((state) => state.gl);
   const n = useRef(0);
   const ready = useRef(false);
   useEffect(() => {
@@ -265,12 +267,12 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const debug = {
-      state: sim, robot, camera, controls,
+      state: sim, robot, camera, controls, gl,
       sim: (seconds: number) => { for (let i = 0; i < seconds * 60; i++) stepSim(sim, 1 / 60); },
     };
     Object.assign(window, { __growth: debug });
     return () => { Reflect.deleteProperty(window, "__growth"); };
-  }, [sim, robot, camera, controls]);
+  }, [sim, robot, camera, controls, gl]);
   useFrame((_, d) => {
     // Playback speed runs the robot's clock faster; falling bars keep real-time gravity.
     if (ready.current) stepSim(sim, d, speed);
@@ -280,64 +282,85 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
 }
 
 /**
- * Light and reflections taken from the hall itself. The city sky alone lit everything as if it
- * stood outdoors and left hard dark skylines mirrored in the gold. Once the room is drawn, it is
- * photographed all round from beside the robot, without robot and bars, and that picture becomes
- * the environment of everything indoors; the street keeps the open sky.
+ * Works out the scene's own indirect light, one picture per frame, behind the curtain. A single
+ * chain, so inside and outside always agree: the sky and the sun light the street, whose picture
+ * lights the street again and shows through the sandblasted panes; then sky, street, sun and lamps
+ * light the hall, whose picture lights and is mirrored by everything in it.
  */
-function HallReflections({ street, hall, movers, size, onReady }: { street: React.RefObject<THREE.Group | null>; hall: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null>; size: number; onReady: () => void }) {
+function DaylightChain({ street, hall, movers, size, onReady }: { street: React.RefObject<THREE.Group | null>; hall: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null>; size: number; onReady: () => void }) {
   const { gl, scene } = useThree();
-  const frames = useRef(0), bounce = useRef(0), target = useRef<THREE.WebGLRenderTarget | null>(null);
-  const camera = useRef<{ eye: THREE.CubeCamera; cube: THREE.WebGLCubeRenderTarget; pmrem: THREE.PMREMGenerator } | null>(null);
-  useEffect(() => () => { target.current?.dispose(); camera.current?.cube.dispose(); camera.current?.pmrem.dispose(); streetPhoto.current?.dispose(); }, []);
-  const streetPhoto = useRef<THREE.WebGLCubeRenderTarget | null>(null);
-  useFrame(() => {
-    // Wait for the sky and a few frames, so textures and shadows are in place.
-    if (bounce.current >= BOUNCES || !scene.environment || ++frames.current < 8) return;
-    if (!camera.current) {
-      const sky = scene.environment;
-      street.current?.traverse((object) => {
-        const material = (object as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-        if (material?.isMeshStandardMaterial) { material.envMap = sky; material.envMapIntensity = .8; material.needsUpdate = true; }
-      });
-      const cube = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-      const eye = new THREE.CubeCamera(.1, 400, cube);
-      eye.position.set(.55, 1.35, .35);
-      camera.current = { eye, cube, pmrem: new THREE.PMREMGenerator(gl) };
-      // The empty street first, for the sandblasted panes to blur.
-      const photo = streetPhoto.current = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-      const lens = new THREE.CubeCamera(.1, 400, photo), hidden: THREE.Object3D[] = [];
-      lens.position.copy(STREET_EYE);
-      // Only meshes: hiding the lamps as well would compile every street shader a second time.
-      for (const group of [hall.current, movers.current]) group?.traverse((object) => { if ((object as THREE.Mesh).isMesh && object.visible) hidden.push(object); });
-      hidden.forEach((object) => { object.visible = false; });
-      lens.update(gl, scene);
-      hidden.forEach((object) => { object.visible = true; });
-      streetView.value = photo.texture;
-      // Then the hall. First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
-      // picture before: that is daylight bouncing from slab to wall and back.
-      scene.environmentIntensity = .3;
-      return;
-    }
-    // One picture per frame, behind the curtain, so the page never freezes for all three.
-    const { eye, cube, pmrem } = camera.current;
-    if (movers.current) movers.current.visible = false;
-    eye.update(gl, scene);
-    if (movers.current) movers.current.visible = true;
-    const lit = pmrem.fromCubemap(cube.texture);
-    scene.environment = lit.texture;
+  const kit = useMemo(() => {
+    const cube = () => new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    return { pmrem: new THREE.PMREMGenerator(gl), outside: cube(), inside: cube(), lit: { street: null, hall: null } as Record<"street" | "hall", THREE.WebGLRenderTarget | null> };
+    // The size is settled before the first picture.
+  }, [gl]); // eslint-disable-line react-hooks/exhaustive-deps
+  const frames = useRef(0), stage = useRef(0);
+  useLayoutEffect(() => {
+    // A dark stand-in, so every shader is built for reflections from the start and only once.
+    const dark = kit.pmrem.fromScene(new THREE.Scene(), 0, .1, 100, { size });
+    scene.environment = dark.texture;
     scene.environmentIntensity = INDOOR_LIGHT;
-    target.current?.dispose();
-    target.current = lit;
-    if (++bounce.current < BOUNCES) return;
-    pmrem.dispose();
-    cube.dispose();
-    camera.current = null;
+    return () => dark.dispose();
+  }, [kit, scene]); // eslint-disable-line react-hooks/exhaustive-deps
+  useFrame(() => {
+    // A few frames first, so textures and shadows are in place.
+    if (stage.current > STREET_PICTURES + HALL_PICTURES || !street.current || !hall.current || ++frames.current < 8) return;
+    const without = (groups: (THREE.Object3D | null)[], draw: () => void) => {
+      const hidden: THREE.Object3D[] = [];
+      // Only meshes: hiding the lamps as well would build every street shader a second time.
+      for (const group of groups) group?.traverse((object) => { if ((object as THREE.Mesh).isMesh && object.visible) hidden.push(object); });
+      hidden.forEach((object) => { object.visible = false; });
+      draw();
+      hidden.forEach((object) => { object.visible = true; });
+    };
+    const light = (of: "street" | "hall", picture: THREE.WebGLCubeRenderTarget) => {
+      const last = kit.lit[of], lit = kit.lit[of] = kit.pmrem.fromCubemap(picture.texture);
+      last?.dispose();
+      return lit.texture;
+    };
+    const step = stage.current++;
+    if (step === 0) {
+      for (const group of [street, hall, movers]) if (group.current) screenSun(group.current);
+      without([hall.current, movers.current], () => { photographSunScreen(gl, scene, SUN, size * 6); });
+    } else if (step <= STREET_PICTURES) {
+      without([hall.current, movers.current], () => {
+        const eye = new THREE.CubeCamera(.1, 400, kit.outside);
+        eye.position.copy(STREET_EYE);
+        eye.update(gl, scene);
+      });
+      const lit = light("street", kit.outside);
+      street.current.traverse((object) => {
+        const material = (object as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (material?.isMeshStandardMaterial) { material.envMap = lit; material.envMapIntensity = 1; }
+      });
+      streetView.value = kit.outside.texture;
+    } else {
+      without([movers.current], () => {
+        const eye = new THREE.CubeCamera(.1, 400, kit.inside);
+        eye.position.copy(HALL_EYE);
+        eye.update(gl, scene);
+      });
+      scene.environment = light("hall", kit.inside);
+    }
+    if (stage.current <= STREET_PICTURES + HALL_PICTURES) return;
+    kit.pmrem.dispose();
+    kit.inside.dispose();
     onReady();
   });
   return null;
 }
-const BOUNCES = 3;
+/** Each further picture adds one more bounce of light. */
+const STREET_PICTURES = 3, HALL_PICTURES = 4;
+
+/** Calls back once the finished scene has been drawn a few times, with nothing left to change. */
+function Settled({ sim, done, onReady }: { sim: ReturnType<typeof createSim>; done: boolean; onReady: () => void }) {
+  const drawn = useRef(0), failed = useRef(false);
+  const scene = useThree(state => state.scene);
+  useEffect(() => { physicsModule.catch(() => { failed.current = true; }); }, []);
+  useEffect(() => { if (done) screenSun(scene); }, [done, scene]);
+  useFrame(() => { if (done && (sim.physics || failed.current) && ++drawn.current === 12) onReady(); });
+  return null;
+}
 
 /**
  * Redraws the two shadow maps in turn, one per frame. Each is then a sixtieth of a second old at
@@ -355,7 +378,9 @@ function ShadowPacer() {
 }
 
 /** Strength of the hall's own bounced light. */
-const INDOOR_LIGHT = .62;
+const INDOOR_LIGHT = 1.6;
+/** The camera's exposure: set for the room, so the street outside is a little bright, as to an eye indoors. */
+const EXPOSURE = 1.9;
 /** Late-morning sun over Paris: it rakes through the street-side windows onto the slab. */
 const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
 
@@ -378,12 +403,24 @@ function initialQuality(): Quality {
   return safari || (navigator.hardwareConcurrency ?? 8) <= 4 ? 1 : 2;
 }
 
+/** Fixed for the visit: what the picture is made of never changes while someone looks at it. */
+const START = initialQuality();
+
 /** The occlusion pass redraws the whole scene twice more for transparent objects; the window panes do not need it. */
 const opaqueOnly = (pass: { configuration: { transparencyAware: boolean } } | null) => {
   if (pass) Object.assign(pass, { autoDetectTransparency: false }).configuration.transparencyAware = false;
 };
 
-function World({ speed, quality, onReady }: { speed:number; quality:Quality; onReady: () => void }) {
+/** A camera balanced for daylight sees Paris's sky paler than the raw scattering model has it. */
+const paleSky = (sky: { material: THREE.ShaderMaterial } | null) => {
+  if (!sky) return;
+  sky.material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <tonemapping_fragment>", "gl_FragColor.rgb = mix( gl_FragColor.rgb, vec3( dot( gl_FragColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) ), 0.5 );\n#include <tonemapping_fragment>");
+  };
+  sky.material.needsUpdate = true;
+};
+
+function World({ speed, effects, onReady }: { speed:number; effects:boolean; onReady: () => void }) {
   const lingotGeometry = useLingotGeometry();
   const gold = useGoldMaterial();
   const obj = useOptionalRobot();
@@ -393,8 +430,7 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
     next.planBudget = PLAN_BUDGET_MS;
     return next;
   }, [obj]);
-  const [lit, setLit] = useState(false), settled = lit && obj !== undefined;
-  useEffect(() => { if (settled) onReady(); }, [settled, onReady]);
+  const [lit, setLit] = useState(false);
   const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null), hall = useRef<THREE.Group>(null);
   const { camera, size } = useThree();
   useEffect(() => {
@@ -406,7 +442,7 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
     const light = new THREE.DirectionalLight("#ffedd2", 5.2);
     light.position.copy(SUN).multiplyScalar(30);
     light.castShadow = true;
-    light.shadow.mapSize.setScalar(QUALITY.shadow[initialQuality()]!);
+    light.shadow.mapSize.setScalar(QUALITY.shadow[START]!);
     light.shadow.autoUpdate = false; // ShadowPacer decides when
     Object.assign(light.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 5, far: 70 });
     light.shadow.bias = -.00015;
@@ -414,22 +450,12 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
     light.shadow.radius = 3;
     return light;
   }, []);
-  useEffect(() => {
-    // A new map size needs the shadow render target rebuilt.
-    const size = QUALITY.shadow[quality]!;
-    if (sun.shadow.mapSize.x === size) return;
-    sun.shadow.mapSize.set(size, size);
-    sun.shadow.map?.dispose();
-    sun.shadow.map = null as unknown as THREE.WebGLRenderTarget;
-    sun.shadow.needsUpdate = true;
-  }, [sun, quality]);
   return (
     <>
       <fog attach="fog" args={["#cdd5dc", 45, 260]} />
-      <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} />
-      {/* Image-based light from a real city sky: soft fill and true reflections on gold and steel. */}
-      <Environment files={skyUrl} environmentIntensity={.8} />
-      <HallReflections street={street} hall={hall} movers={movers} size={quality ? 512 : 256} onReady={() => setLit(true)} />
+      <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} ref={paleSky} />
+      <DaylightChain street={street} hall={hall} movers={movers} size={START ? 512 : 256} onReady={() => setLit(true)} />
+      <Settled sim={sim} done={lit && obj !== undefined} onReady={onReady} />
       <ShadowPacer />
       <primitive object={sun} />
       <primitive object={sun.target} />
@@ -460,9 +486,9 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
       />
       {/* Edges are smoothed twice: 4x multisampling on the geometry, then SMAA on what is left
           (glints and shadow lines) after tone mapping, where they are as bright as they will look. */}
-      {quality > 0 ? (
+      {effects ? (
         <EffectComposer key="full" multisampling={4} enableNormalPass={false}>
-          <N8AO ref={opaqueOnly} aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={quality < 2} depthAwareUpsampling quality="medium" />
+          <N8AO ref={opaqueOnly} aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={START < 2} depthAwareUpsampling quality="medium" />
           <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.3} intensity={0.3} />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
           <Vignette offset={0.3} darkness={0.4} />
@@ -498,7 +524,9 @@ function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:numbe
 
 export default function GrowthScene({ onReady }: { onReady: () => void }) {
   const [speed, setSpeed] = useState(1);
-  const [quality, setQuality] = useState<Quality>(initialQuality);
+  const [quality, setQuality] = useState<Quality>(START);
+  const [effects, setEffects] = useState(START > 0), [watching, setWatching] = useState(false);
+  const reveal = useCallback(() => { onReady(); setWatching(true); }, [onReady]);
   return (
     <div id="growth" className="relative h-full w-full">
       <Canvas
@@ -506,16 +534,18 @@ export default function GrowthScene({ onReady }: { onReady: () => void }) {
         dpr={QUALITY.dpr[quality] ?? 1}
         camera={{ position: [4.3, 2.3, 3.9], fov: 50, near: 0.05, far: 600 }}
         // Tone mapping happens once, in the post-processing chain.
-        gl={{ antialias: false, toneMapping: THREE.NoToneMapping, powerPreference: "high-performance", stencil: false }}
+        gl={{ antialias: false, toneMapping: THREE.NoToneMapping, toneMappingExposure: EXPOSURE, powerPreference: "high-performance", stencil: false }}
         // Asking the driver for shader reports makes the page wait for every shader in turn.
         onCreated={({ gl }) => { gl.debug.checkShaderErrors = import.meta.env.DEV; }}
       >
-        <PerformanceMonitor
+        {/* Loading is slow on any machine, so speed is judged only once the scene is on show. Only
+            sharpness adapts; ambient occlusion and bloom go as a last resort, and then for good. */}
+        {watching && <PerformanceMonitor
           bounds={() => [40, 58]} flipflops={4}
-          onDecline={() => setQuality(q => Math.max(0, q - 1) as Quality)}
-          onIncline={() => setQuality(q => Math.min(2, q + 1) as Quality)}
-        />
-        <World speed={speed} quality={quality} onReady={onReady} />
+          onDecline={() => { if (quality) setQuality(q => Math.max(0, q - 1) as Quality); else setEffects(false); }}
+          onIncline={() => setQuality(q => Math.min(START, q + 1) as Quality)}
+        />}
+        <World speed={speed} effects={effects} onReady={reveal} />
       </Canvas>
       <SpeedControl speed={speed} onChange={setSpeed} />
     </div>

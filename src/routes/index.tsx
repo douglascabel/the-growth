@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useState } from "react";
 import Curtain from "@/components/Curtain";
-import { robotUrl, skyUrl } from "@/lib/scene-assets";
+import { robotUrl } from "@/lib/scene-assets";
 import TitleCard from "@/components/TitleCard";
 
 const ABOUT = "The Growth is a sculptural installation in which a robot grasps gold bars to build a potentially infinite tower.";
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
     // Fetched with the page rather than once the 3D code has arrived and asked for them.
-    links: [robotUrl, skyUrl].map(href => ({ rel: "preload", href, as: "fetch" as const, crossOrigin: "anonymous" as const })),
+    links: [robotUrl].map(href => ({ rel: "preload", href, as: "fetch" as const, crossOrigin: "anonymous" as const })),
   }),
   component: Index,
   pendingComponent: Pending,
@@ -38,8 +38,6 @@ function Pending() {
 function Index() {
   const [ready, setReady] = useState(false);
   const reveal = useCallback(() => setReady(true), []);
-  // Should a file fail to arrive, show what there is.
-  useEffect(() => { const timer = setTimeout(reveal, 30_000); return () => clearTimeout(timer); }, [reveal]);
   return (
     <main className="relative h-dvh w-screen overflow-hidden bg-neutral-950">
       <Suspense fallback={null}><GrowthScene onReady={reveal} /></Suspense>
