@@ -70,6 +70,37 @@ glass.onBeforeCompile = (shader) => {
     diffuseColor.a = clamp( opacity + 0.9 * pow( 1.0 - facing, 4.0 ) + glint * 0.6, 0.0, 0.92 );
     #include <opaque_fragment>`);
 };
+/** The street as seen from the middle of the hall, photographed once by HallReflections for the sandblasted panes. */
+export const STREET_EYE = new THREE.Vector3(0, 1.5, 0);
+export const streetView: { value: THREE.CubeTexture | null } = { value: null };
+/** Panes are sandblasted up to here: the windows' two lower rows, and the glass of the entrance doors. */
+const FROST_TOP = WIN.sill + 1.8;
+/**
+ * Lightly sandblasted glass. It scatters what is behind it: the street's picture is looked up where
+ * the line of sight lands outside and smeared over a degree or two, under a pale veil lit by the room.
+ * Being opaque it costs less than real see-through blur, which would draw the whole scene again.
+ */
+const frosted = new THREE.MeshStandardMaterial({ color: "#626866", roughness: .6, metalness: 0, side: THREE.DoubleSide });
+frosted.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, { streetView, streetEye: { value: STREET_EYE } });
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vPane;")
+    .replace("#include <project_vertex>", "#include <project_vertex>\nvPane = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vPane;\nuniform samplerCube streetView;\nuniform vec3 streetEye;")
+    .replace("#include <emissivemap_fragment>", `
+      vec3 ray = normalize( vPane - cameraPosition ) + 1e-5;
+      // The street as a box round the hall: parked cars 15 m out, paving below.
+      vec3 reach = ( mix( vec3( -15.0, 0.0, -15.0 ), vec3( 15.0, 30.0, 15.0 ), step( 0.0, ray ) ) - vPane ) / ray;
+      vec3 seen = normalize( vPane + ray * min( reach.x, min( reach.y, reach.z ) ) - streetEye );
+      vec3 across = normalize( cross( seen, vec3( 0.0, 1.0, 0.0 ) ) ), up = cross( across, seen );
+      vec3 street = textureLod( streetView, seen, 1.0 ).rgb;
+      for ( int i = 0; i < 12; i ++ ) {
+        float turn = float( i ) * 2.39996, away = 0.017 * sqrt( ( float( i ) + 0.7 ) / 12.0 );
+        street += textureLod( streetView, seen + away * ( cos( turn ) * across + sin( turn ) * up ), 1.0 ).rgb;
+      }
+      totalEmissiveRadiance += 0.85 * mix( street / 13.0, textureLod( streetView, seen, 6.0 ).rgb, 0.18 );`);
+};
 /** Steel-framed arched window: outer frame, two mullions, transoms and the glazing. */
 function ArchedWindow({ x }: { x: number }) {
   const r = WIN.w / 2, spring = WIN.sill + WIN.h - r;
@@ -83,7 +114,7 @@ function ArchedWindow({ x }: { x: number }) {
     for (const y of [WIN.sill + .9, WIN.sill + 1.8, spring]) bars.push({ p: [0, y, 0], s: [WIN.w, bar, bar] });
     for (const side of [-1, 1]) bars.push({ p: [side * (r - .03), WIN.sill + (spring - WIN.sill) / 2, 0], s: [.06, spring - WIN.sill, .08] });
     bars.push({ p: [0, WIN.sill + .03, 0], s: [WIN.w, .06, .08] });
-    const pane = new THREE.Shape(); archPath(pane, 0, WIN.w, WIN.sill, WIN.h);
+    const pane = new THREE.Shape(); archPath(pane, 0, WIN.w, FROST_TOP, WIN.sill + WIN.h - FROST_TOP);
     return { bars, pane: new THREE.ShapeGeometry(pane, 32), ring: new THREE.TorusGeometry(r - .03, .03, 8, 40, Math.PI) };
   }, [r, spring]);
   return (
@@ -91,6 +122,7 @@ function ArchedWindow({ x }: { x: number }) {
       {parts.bars.map((b, i) => <mesh key={i} position={b.p} material={steel} castShadow><boxGeometry args={b.s} /></mesh>)}
       <mesh geometry={parts.ring} position={[0, spring, 0]} material={steel} castShadow />
       <mesh geometry={parts.pane} material={glass} renderOrder={2} />
+      <mesh position={[0, (WIN.sill + FROST_TOP) / 2, 0]} material={frosted}><planeGeometry args={[WIN.w, FROST_TOP - WIN.sill]} /></mesh>
       {/* Stone sill on the street side. */}
       <mesh position={[0, WIN.sill - .04, -WALL_T / 2 - .03]} receiveShadow castShadow>
         <boxGeometry args={[WIN.w + .2, .08, .14]} />
@@ -121,7 +153,7 @@ function DoubleDoor({ x }: { x: number }) {
           {[.03, 1.0, DOOR.leaf - .03].map(y => <mesh key={y} position={[0, y, 0]} material={steel} castShadow><boxGeometry args={[leafW, .06, .06]} /></mesh>)}
           {/* Kick panel and glass. */}
           <mesh position={[0, .52, 0]} material={steel} castShadow><boxGeometry args={[leafW - .06, .94, .025]} /></mesh>
-          <mesh position={[0, (1.0 + DOOR.leaf) / 2, 0]} material={glass} renderOrder={2}><planeGeometry args={[leafW - .06, DOOR.leaf - 1.06]} /></mesh>
+          <mesh position={[0, (1.0 + DOOR.leaf) / 2, 0]} material={frosted}><planeGeometry args={[leafW - .06, DOOR.leaf - 1.06]} /></mesh>
           {/* Vertical bar handles on both faces, next to the meeting stiles. */}
           {[-1, 1].map(f => (
             <mesh key={f} position={[-side * (leafW / 2 - .12), 1.05, f * .07]} castShadow>

@@ -11,7 +11,7 @@ import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
 import { mergeStatic } from "@/lib/merge-static";
 import { paintMaps } from "@/lib/procedural-textures";
 import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl, skyUrl } from "@/lib/scene-assets";
-import GalleryRoom from "./GalleryRoom";
+import GalleryRoom, { STREET_EYE, streetView } from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
 import GoldStock from "./GoldStock";
 import SupplyCables from "./SupplyCables";
@@ -285,11 +285,12 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
  * photographed all round from beside the robot, without robot and bars, and that picture becomes
  * the environment of everything indoors; the street keeps the open sky.
  */
-function HallReflections({ street, movers, size, onReady }: { street: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null>; size: number; onReady: () => void }) {
+function HallReflections({ street, hall, movers, size, onReady }: { street: React.RefObject<THREE.Group | null>; hall: React.RefObject<THREE.Group | null>; movers: React.RefObject<THREE.Group | null>; size: number; onReady: () => void }) {
   const { gl, scene } = useThree();
   const frames = useRef(0), bounce = useRef(0), target = useRef<THREE.WebGLRenderTarget | null>(null);
   const camera = useRef<{ eye: THREE.CubeCamera; cube: THREE.WebGLCubeRenderTarget; pmrem: THREE.PMREMGenerator } | null>(null);
-  useEffect(() => () => { target.current?.dispose(); camera.current?.cube.dispose(); camera.current?.pmrem.dispose(); }, []);
+  useEffect(() => () => { target.current?.dispose(); camera.current?.cube.dispose(); camera.current?.pmrem.dispose(); streetPhoto.current?.dispose(); }, []);
+  const streetPhoto = useRef<THREE.WebGLCubeRenderTarget | null>(null);
   useFrame(() => {
     // Wait for the sky and a few frames, so textures and shadows are in place.
     if (bounce.current >= BOUNCES || !scene.environment || ++frames.current < 8) return;
@@ -303,9 +304,20 @@ function HallReflections({ street, movers, size, onReady }: { street: React.RefO
       const eye = new THREE.CubeCamera(.1, 400, cube);
       eye.position.set(.55, 1.35, .35);
       camera.current = { eye, cube, pmrem: new THREE.PMREMGenerator(gl) };
-      // First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
+      // The empty street first, for the sandblasted panes to blur.
+      const photo = streetPhoto.current = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+      const lens = new THREE.CubeCamera(.1, 400, photo), hidden: THREE.Object3D[] = [];
+      lens.position.copy(STREET_EYE);
+      // Only meshes: hiding the lamps as well would compile every street shader a second time.
+      for (const group of [hall.current, movers.current]) group?.traverse((object) => { if ((object as THREE.Mesh).isMesh && object.visible) hidden.push(object); });
+      hidden.forEach((object) => { object.visible = false; });
+      lens.update(gl, scene);
+      hidden.forEach((object) => { object.visible = true; });
+      streetView.value = photo.texture;
+      // Then the hall. First only the sun, the lamps and a breath of sky; then twice more, each time lit by the
       // picture before: that is daylight bouncing from slab to wall and back.
       scene.environmentIntensity = .3;
+      return;
     }
     // One picture per frame, behind the curtain, so the page never freezes for all three.
     const { eye, cube, pmrem } = camera.current;
@@ -383,7 +395,7 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
   }, [obj]);
   const [lit, setLit] = useState(false), settled = lit && obj !== undefined;
   useEffect(() => { if (settled) onReady(); }, [settled, onReady]);
-  const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null);
+  const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null), hall = useRef<THREE.Group>(null);
   const { camera, size } = useThree();
   useEffect(() => {
     if (!(camera instanceof THREE.PerspectiveCamera)) return;
@@ -417,22 +429,25 @@ function World({ speed, quality, onReady }: { speed:number; quality:Quality; onR
       <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} />
       {/* Image-based light from a real city sky: soft fill and true reflections on gold and steel. */}
       <Environment files={skyUrl} environmentIntensity={.8} />
-      <HallReflections street={street} movers={movers} size={quality ? 512 : 256} onReady={() => setLit(true)} />
+      <HallReflections street={street} hall={hall} movers={movers} size={quality ? 512 : 256} onReady={() => setLit(true)} />
       <ShadowPacer />
       <primitive object={sun} />
       <primitive object={sun.target} />
       {/* Bounce from the sunlit slab and walls inside the hall. */}
       <hemisphereLight args={["#f6efe4", "#b9ab98", .1]} />
-      <GalleryRoom />
       <group ref={street}><ParisStreet /></group>
-
+      <group ref={hall}>
+        <GalleryRoom />
+        <Suspense fallback={null}>
+          <SupplyCables />
+          <GoldStock material={gold} />
+        </Suspense>
+      </group>
       <Suspense fallback={null}>
         <group ref={movers}>
           <Robot sim={sim} obj={obj ?? null} />
           <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
-        <SupplyCables />
-        <GoldStock material={gold} />
         <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} />
       </Suspense>
 

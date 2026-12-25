@@ -1,5 +1,6 @@
 {
-  "name": "tanstack_start_ts",
+  "name": "the-growth",
+  "description": "The Growth, a robotic installation by Filipe Vilas-Boas & Douglas Cabel, in real-time 3D",
   "private": true,
   "sideEffects": false,
   "type": "module",

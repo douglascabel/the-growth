@@ -1,26 +1,75 @@
 # The Growth
 
-The Growth is a robotic sculpture installation by Filipe Vilas-Boas and Douglas Cabel. A robot arm stacks replica gold bars (15 x 5 x 1 cm) into a tower on a 120 x 120 x 100 cm pedestal. As the tower rises it becomes unstable, it falls, and the robot starts again, fully autonomously. It is a loop about the myth of infinite growth.
+**An installation by Filipe Vilas-Boas & Douglas Cabel**
 
-For the time being, let's keep the playable features aside and go for a nice prototype in 3D, using the KUKA KR FORTEC model for the robot part. Please build the animated scene with the most realistic 3D rendering in the browser, with the ability for the visitor to turn around the piece live, zoom in and zoom out, while the animation plays.
+[![A robot arm beside its tower of gold bars in a Paris gallery](public/preview.jpg)](https://the-growth-sigma.vercel.app)
 
-This project was built with [Lovable](https://lovable.dev).
+**[See it live →](https://the-growth-sigma.vercel.app)**
 
-## Build with Lovable
+The Growth is a sculptural installation in which a robot grasps gold bars to build a potentially infinite tower. Like a modern-day Sisyphus, the mechanism reproduces a sculptural readymade on a loop, one whose balance declines as its height progresses, progress that is in fact no progress at all, since the enterprise inexorably collapses. Before our eyes, the work rises, falls, and renews itself like a game of “Billionaire’s Jenga” played in solo mode by the robot, with Eros and Thanatos summoned as spectators to the match.
 
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/a4c643e9-30bc-4959-b536-40d76bc61404).
+As ludic as it is Luddite, the work invites us, not without humor, to interrogate the myth of infinite growth at the very moment when the advanced automation of our economies and societies raises serious questions about the validity of our social contract. A constructed and cautionary illustration of the process of capital accumulation, this sculptural staging brings to completion, through the means of the digital revolution, a movement begun with the Industrial Revolution.
 
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+## In the browser
+
+This repository holds the real-time 3D version of the installation. Visitors walk their gaze around the piece while it plays:
+
+- **Drag** to orbit, **scroll or pinch** to zoom.
+- **1x to 4x** speeds up the robot. Falling bars always obey real time.
+- **Hover or tap the title** to read about the work.
+
+The cycle never repeats exactly:
+
+1. **Gather.** The robot picks bars from the scatter on the floor, turning each one stamp up.
+2. **Build.** It stacks them three by three, each layer crossing the last, as high as its arm can reach.
+3. **Undo.** It pushes a bar out of the tower with a fingertip, pulls it from the other side and lets it drop.
+4. **Collapse.** The tower gives way, and the robot starts again from the bars where they fell.
+
+## How it works
+
+| | |
+|---|---|
+| Robot | KUKA KR 16 R2010 with a lever gripper, at 1:1 scale, driven by six-axis inverse kinematics |
+| Gold bars | 96 bars of 155 × 62 × 41 mm and 12 kg each |
+| Physics | [Rapier](https://rapier.rs), a rigid-body engine: stacking, pushes, falls and collapse are simulated, not animated |
+| Setting | A 14 m gallery hall with arched steel windows on a modelled Paris street |
+| Rendering | [three.js](https://threejs.org) through [React Three Fiber](https://r3f.docs.pmnd.rs), with quality that adapts to the device |
+| Application | React 19, TanStack Start, Tailwind CSS, Vite, TypeScript |
+| Hosting | Vercel, which deploys every push to `main` |
+
+### Where things are
+
+| Path | Contents |
+|---|---|
+| `src/lib/growth-sim.ts` | The choreography: what the robot does next, and how it moves |
+| `src/lib/growth-physics.ts` | The physical world: bars, floor, tower and robot contacts |
+| `src/lib/robot-kinematics.ts` | The arm's joints and dimensions |
+| `src/components/GrowthScene.tsx` | The 3D scene, its light and its camera |
+| `src/components/GalleryRoom.tsx`, `ParisStreet.tsx` | The hall and the street outside |
+| `src/components/TitleCard.tsx` | The title and the text about the work |
+| `src/assets` | Models and textures the site loads |
+| `public/models` | The original models, which the site does not load |
+| `scripts` | Tools that prepare models and textures from the originals |
+
+[AGENTS.md](AGENTS.md) records the design decisions in detail.
 
 ## Development
 
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+You need [Bun](https://bun.sh).
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
+git clone https://github.com/douglascabel/the-growth.git
+cd the-growth
+bun install
+bun run dev
 ```
+
+| Command | Purpose |
+|---|---|
+| `bun run dev` | Start the local site |
+| `bun run test` | Run the tests, including full physics runs (several minutes) |
+| `bun run build` | Build for production |
+
+## Credits
+
+Concept and artwork: Filipe Vilas-Boas & Douglas Cabel. KUKA is a trademark of KUKA AG, which is not affiliated with this work.

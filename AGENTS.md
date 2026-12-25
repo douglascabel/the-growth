@@ -1,33 +1,14 @@
-<!-- LOVABLE:BEGIN -->
-> [!IMPORTANT]
-> This project is connected to [Lovable](https://lovable.dev). Avoid rewriting
-> published git history — force pushing, or rebasing/amending/squashing commits
-> that are already pushed — as it rewrites history on Lovable's side and the
-> user will likely lose their project history.
->
-> Commits you push to the connected branch sync back to Lovable and show up in
-> the editor, so keep the branch in a working state.
+# The Growth: notes for contributors
 
-## What Lovable manages
+The browser version of an installation by Filipe Vilas-Boas & Douglas Cabel: a robot builds a tower of gold bars, takes it apart until it collapses, and starts again. See `README.md` for the work and the project layout.
 
-Rules outside this block are the project's own. Change the pieces below in
-Lovable, not by hand. With the [Lovable MCP](https://mcp.lovable.dev)
-connected, `send_message` asks Lovable to do it; otherwise ask the user to
-use the editor.
+## Working rules
+- Vercel deploys every push to `main`, so keep it in a working state and merge only when asked.
+- Do not rewrite published history: no force pushes, and no rebasing, amending or squashing of pushed commits.
+- Do not edit generated files (`src/routeTree.gen.ts`, or any file whose header says so).
+- Do not put secret values in the repository.
+- The artists' text is used verbatim, in `TitleCard` and `README.md`; change it in both.
 
-- **Database.** Do not add or edit `supabase/migrations/` or `drizzle/`.
-  Ask Lovable to change the schema.
-- **Generated files.** Do not edit a file whose header says it is automatically
-  generated.
-- **AI gateway.** Keep model calls on Lovable's gateway, and keep
-  `LOVABLE_API_KEY` out of browser code.
-- **Connectors.** Lovable provides native connectors. `list_connectors` shows
-  which are enabled; `add_connector` only returns the dashboard link. When a
-  connector is enabled, calls go through the connector gateway and need
-  `LOVABLE_API_KEY`. When Lovable does not provide one, users can bring their
-  own key and store it in Secrets.
-- **Secrets.** Lovable manages them. Do not put secret values in the repo.
-<!-- LOVABLE:END -->
 
 ## Scene architecture
 - Keep placement and robot scaling in the pure growth-sim module so IK and rendering use the same coordinate transform.
@@ -35,7 +16,7 @@ use the editor.
 - Development-only window.__growth exposes state and sim(seconds); #growth[data-scene-ready] is set after loaded artwork draws, enabling reproducible scene checks.
 - Use Rapier in a browser-initialized dynamics adapter with metre-scaled contact tolerances; keep choreography and eligibility rules independent of rendering so Jenga collapse is physical and testable.
 - A fall during deconstruction does not end the cycle: once settled, `retireFallenBars` keeps bars still square on their slot and carried from below, and the Jenga goes on until fewer than `MIN_STANDING` stand. Only then (or after a fall during construction) is a new tower started.
-- Model the gallery as navigable geometry, not a photo backdrop: `GalleryRoom` is a 14 m hall in metres (arched steel windows cut through every wall, a glazed double entrance door in the front wall, linear pendants and a spot track as the room's artificial light, skylights in the pitched roof, matte cement slab from `scripts/bake-cement.py`, the robot's supply cables running to wall sockets in `SupplyCables`, their route in the pure `supply-cables.ts` that also makes them solid in Rapier and keeps bars from being turned over on them) and `ParisStreet` the street outside (Haussmann terraces modelled in `haussmann.ts`, one mesh per material and terrace with baked shade in vertex colours; leaf-card plane trees; lanterns; lofted cars from `parked-cars.ts`, instanced per model, whose livery sheet carries paint mask, roughness and metalness). Surfaces come from seeded procedural maps in `procedural-textures.ts`. The orbit stays inside the hall.
+- Model the gallery as navigable geometry, not a photo backdrop: `GalleryRoom` is a 14 m hall in metres (arched steel windows cut through every wall, a glazed double entrance door in the front wall, the windows' two lower rows and the door glass lightly sandblasted: `frosted` blurs a cube photo of the street, opaque, never three's transmission, which redraws the scene; linear pendants and a spot track as the room's artificial light, skylights in the pitched roof, matte cement slab from `scripts/bake-cement.py`, the robot's supply cables running to wall sockets in `SupplyCables`, their route in the pure `supply-cables.ts` that also makes them solid in Rapier and keeps bars from being turned over on them) and `ParisStreet` the street outside (Haussmann terraces modelled in `haussmann.ts`, one mesh per material and terrace with baked shade in vertex colours; leaf-card plane trees; lanterns; lofted cars from `parked-cars.ts`, instanced per model, whose livery sheet carries paint mask, roughness and metalness). Surfaces come from seeded procedural maps in `procedural-textures.ts`. The orbit stays inside the hall.
 - Lighting: a shadow-casting sun through the windows, one shadow-casting key spot on a truss, drei `Sky`, and `HallReflections`: the hall is photographed into a cube map (three bounces, without robot and bars) that lights and is mirrored by everything indoors, while the street keeps `src/assets/city.exr`. One post chain (N8AO, bloom, ACES tone mapping, SMAA) on a 4x multisampled buffer; keep both kinds of anti-aliasing in every quality tier. The renderer itself does no tone mapping. `ShadowPacer` redraws the two shadow maps on alternate frames. Quality tiers (pixel ratio, shadow map size, AO/bloom) start lower on Safari and mobile and adapt through drei `PerformanceMonitor`.
 - Derive tower height from the shared rig reach envelope; preserve bar identity and dynamic poses across collapse/recovery, so new towers reuse the actual pile.
 - Normalize supplied lingots through one helper shared with the convex physics hull; the source positive Y face is the embossed top.
