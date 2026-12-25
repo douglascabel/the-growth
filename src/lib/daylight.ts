@@ -12,7 +12,9 @@ export type Opening = { c: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; n:
 /** Radiance through an opening relative to the sky: open sky, the street below the roofline, sandblasted glass. */
 const SKY = 1, STREET = .22, FROST = .3, ROOFLINE = Math.sin(32 * Math.PI / 180);
 /** Light the room's own surfaces pass on, as a share of the floor's average daylight. */
-const BOUNCE = .5;
+const BOUNCE = 1.2;
+/** Light is taken at least this far (m) from the walls: pale plaster passes light round a corner, it does not go dark there. */
+const CLEAR = .8;
 const AXES = 6;
 type Cell = { p: THREE.Vector3; n: THREE.Vector3; area: number; frosted: boolean };
 
@@ -46,8 +48,9 @@ export function daylightField(openings: Opening[], min: THREE.Vector3, max: THRE
   for (let k = 0; k < 25; k++) { direct(min.x + (max.x - min.x) * (k % 5 + .5) / 5, .02, min.z + (max.z - min.z) * (Math.floor(k / 5) + .5) / 5, from, here); floor += here[2]! / 25; }
   const bounce = BOUNCE * floor, reference = new Float32Array(AXES);
   direct(eye.x, eye.y, eye.z, from, reference);
+  const along = (a: number, b: number, t: number) => { const clear = Math.min(CLEAR, (b - a) / 2); return Math.min(b - clear, Math.max(a + clear, a + (b - a) * t)); };
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    direct(min.x + (max.x - min.x) * i / (nx - 1), min.y + (max.y - min.y) * j / (ny - 1), min.z + (max.z - min.z) * k / (nz - 1), from, here);
+    direct(along(min.x, max.x, i / (nx - 1)), min.y + (max.y - min.y) * j / (ny - 1), along(min.z, max.z, k / (nz - 1)), from, here);
     for (let a = 0; a < AXES; a++) data[((k * ny + j) * nx + i) * AXES + a] = Math.min(2.5, (here[a]! + bounce) / (reference[a]! + bounce));
   }
   return { data, size, min, max };

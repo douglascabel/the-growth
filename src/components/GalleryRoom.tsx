@@ -74,6 +74,11 @@ glass.onBeforeCompile = (shader) => {
 /** The street as seen from the middle of the hall, photographed by DaylightChain for the sandblasted panes. */
 export const STREET_EYE = new THREE.Vector3(0, 1.5, 0), HALL_EYE = new THREE.Vector3(.55, 1.35, .35);
 export const streetView: { value: THREE.CubeTexture | null } = { value: null };
+/**
+ * The skylights' opal glazing, as galleries have it: sun and sky come through as one soft, even
+ * glow, never as beams. Its brightness is the light it passes on, which the hall's picture picks up.
+ */
+const opal = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.12, 1.12, 1.1) });
 /** Panes are sandblasted up to here: the windows' two lower rows, and the glass of the entrance doors. */
 const FROST_TOP = WIN.sill + 1.8;
 /**
@@ -208,17 +213,17 @@ function LinearPendant({ x }: { x: number }) {
     </group>
   );
 }
-/** Spot on a ceiling track: a small black cylinder aimed at `target`, warm and narrow. */
+/** Spot on a ceiling track: a small black cylinder aimed at `target`, with a wide, feathered beam. */
 function TrackSpot({ at, target, shadow = false }: { at: [number, number, number]; target: [number, number, number]; shadow?: boolean }) {
   const { light, quaternion } = useMemo(() => {
-    const light = new THREE.SpotLight("#ffdcb4", shadow ? 165 : 30, 16, shadow ? .31 : .36, .8, 2);
+    const light = new THREE.SpotLight("#ffe6cc", shadow ? 135 : 22, 16, .52, 1, 2);
     if (shadow) {
       light.castShadow = true;
       light.shadow.mapSize.set(2048, 2048);
       Object.assign(light.shadow.camera, { near: 1.5, far: 8 });
       light.shadow.bias = -.0004;
       light.shadow.normalBias = .01;
-      light.shadow.radius = 6;
+      light.shadow.radius = 10;
       light.shadow.autoUpdate = false; // ShadowPacer decides when
     }
     light.position.set(...at);
@@ -325,7 +330,7 @@ export function daylightOpenings(): Daylight[] {
 /**
  * A 14 m square exhibition hall in a Paris courtyard building: matte cement slab,
  * plastered walls with arched steel windows on every side, and a pitched timber roof on
- * steel trusses with a long skylight down each slope.
+ * steel trusses with a long opal skylight down each slope.
  */
 export default function GalleryRoom() {
   useMemo(() => { glass.normalMap ??= oldGlassNormal(); glass.normalScale.set(.05, .05); }, []);
@@ -366,13 +371,13 @@ export default function GalleryRoom() {
       {[-1, 1].map(side => (
         <group key={side} position={[0, RIDGE, 0]} rotation-z={side * -slope}>
           {roofStrips.map(([a, b, sky]) => (
-            <mesh key={a} position={[side * (a + b) / 2, .06, 0]} material={sky ? glass : timber} castShadow={!sky} receiveShadow>
+            <mesh key={a} position={[side * (a + b) / 2, .06, 0]} material={sky ? opal : timber} castShadow receiveShadow={!sky}>
               <boxGeometry args={[b - a, sky ? .02 : .12, 2 * HALL + 2 * WALL_T]} />
             </mesh>
           ))}
           {/* Skylight glazing bars. */}
           {Array.from({ length: 15 }, (_, i) => (
-            <mesh key={i} position={[side * 2.7, .06, -HALL + i * HALL / 7]} material={steel} castShadow>
+            <mesh key={i} position={[side * 2.7, .06, -HALL + i * HALL / 7]} material={steel}>
               <boxGeometry args={[2.2, .05, .05]} />
             </mesh>
           ))}

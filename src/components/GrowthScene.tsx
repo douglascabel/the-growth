@@ -5,12 +5,10 @@ import { OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { SMAAPreset, ToneMappingMode } from "postprocessing";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Volume2, VolumeX } from "lucide-react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
 import { photographSunScreen, screenSun } from "@/lib/sun-screen";
-import { createSoundscape, type Soundscape } from "@/lib/soundscape";
 import { mergeStatic } from "@/lib/merge-static";
 import { paintMaps } from "@/lib/procedural-textures";
 import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl } from "@/lib/scene-assets";
@@ -255,7 +253,7 @@ function Bars({ sim, geometry, material }: { sim: ReturnType<typeof createSim>; 
   );
 }
 
-function Stepper({ sim, geometry, robot, speed, sound }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number; sound:Soundscape|null }) {
+function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
   const gl = useThree((state) => state.gl);
@@ -276,15 +274,9 @@ function Stepper({ sim, geometry, robot, speed, sound }: { sim: ReturnType<typeo
     Object.assign(window, { __growth: debug });
     return () => { Reflect.deleteProperty(window, "__growth"); };
   }, [sim, robot, camera, controls, gl]);
-  useEffect(() => {
-    if (!sound) return;
-    sim.onImpact = sound.impact;
-    return () => { delete sim.onImpact; };
-  }, [sim, sound]);
   useFrame((_, d) => {
     // Playback speed runs the robot's clock faster; falling bars keep real-time gravity.
     if (ready.current) stepSim(sim, d, speed);
-    if (ready.current) sound?.update(sim, d, camera);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
   }, -1);
   return null;
@@ -387,11 +379,11 @@ function ShadowPacer() {
 }
 
 /** Strength of the hall's own bounced light. */
-const INDOOR_LIGHT = 1.6;
+const INDOOR_LIGHT = 1.45;
 /** The camera's exposure: set for the room, so the street outside is a little bright, as to an eye indoors. */
 const EXPOSURE = 1.9;
 /** Late-morning sun over Paris: it rakes through the street-side windows onto the slab. */
-const SUN = new THREE.Vector3(-.52, .56, .64).normalize();
+const SUN = new THREE.Vector3(-.586, .56, .586).normalize();
 
 /**
  * Render quality tier. Chrome and Edge on a desktop start high; Safari, whose WebGL runs
@@ -429,7 +421,7 @@ const paleSky = (sky: { material: THREE.ShaderMaterial } | null) => {
   sky.material.needsUpdate = true;
 };
 
-function World({ speed, sound, effects, onReady }: { speed:number; sound:Soundscape|null; effects:boolean; onReady: () => void }) {
+function World({ speed, effects, onReady }: { speed:number; effects:boolean; onReady: () => void }) {
   const lingotGeometry = useLingotGeometry();
   const gold = useGoldMaterial();
   const obj = useOptionalRobot();
@@ -483,7 +475,7 @@ function World({ speed, sound, effects, onReady }: { speed:number; sound:Soundsc
           <Robot sim={sim} obj={obj ?? null} />
           <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
-        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} sound={sound} />
+        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} />
       </Suspense>
 
       <OrbitControls
@@ -497,7 +489,7 @@ function World({ speed, sound, effects, onReady }: { speed:number; sound:Soundsc
           (glints and shadow lines) after tone mapping, where they are as bright as they will look. */}
       {effects ? (
         <EffectComposer key="full" multisampling={4} enableNormalPass={false}>
-          <N8AO ref={opaqueOnly} aoRadius={0.55} distanceFalloff={0.6} intensity={3.6} halfRes={START < 2} depthAwareUpsampling quality="medium" />
+          <N8AO ref={opaqueOnly} aoRadius={0.55} distanceFalloff={0.6} intensity={2.2} halfRes={START < 2} depthAwareUpsampling quality="medium" />
           <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.3} intensity={0.3} />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
           <Vignette offset={0.3} darkness={0.4} />
@@ -519,7 +511,7 @@ const SPEEDS = [1, 2, 3, 4] as const;
 function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:number) => void }) {
   return (
     <div role="radiogroup" aria-label="Playback speed"
-      className="flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
+      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
       {SPEEDS.map((value) => (
         <button key={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
           className={`min-w-10 rounded-full px-3 py-1.5 font-medium tabular-nums transition-colors ${
@@ -531,30 +523,10 @@ function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:numbe
   );
 }
 
-function SoundButton({ on, onToggle }: { on:boolean; onToggle:() => void }) {
-  const Icon = on ? Volume2 : VolumeX;
-  return (
-    <button type="button" aria-pressed={on} aria-label="Sound" title={on ? "Turn sound off" : "Turn sound on"} onClick={onToggle}
-      className={`flex items-center gap-1.5 rounded-full border border-gold/30 px-3 text-xs font-medium shadow-sm backdrop-blur transition-colors ${
-        on ? "bg-gold text-neutral-950" : "bg-neutral-950/75 text-gold/75 hover:text-gold"}`}>
-      <Icon aria-hidden className="size-4" />Sound
-    </button>
-  );
-}
-
 export default function GrowthScene({ onReady }: { onReady: () => void }) {
   const [speed, setSpeed] = useState(1);
   const [quality, setQuality] = useState<Quality>(START);
   const [effects, setEffects] = useState(START > 0), [watching, setWatching] = useState(false);
-  // Silent until asked: browsers allow sound only after a click, and a gallery visitor expects as much.
-  const player = useRef<Soundscape | null>(null), [sound, setSound] = useState<Soundscape | null>(null);
-  const toggleSound = () => {
-    if (sound) { sound.stop(); setSound(null); return; }
-    player.current ??= createSoundscape();
-    player.current?.start();
-    setSound(player.current);
-  };
-  useEffect(() => () => { player.current?.close(); player.current = null; }, []);
   const reveal = useCallback(() => { onReady(); setWatching(true); }, [onReady]);
   return (
     <div id="growth" className="relative h-full w-full">
@@ -574,12 +546,9 @@ export default function GrowthScene({ onReady }: { onReady: () => void }) {
           onDecline={() => { if (quality) setQuality(q => Math.max(0, q - 1) as Quality); else setEffects(false); }}
           onIncline={() => setQuality(q => Math.min(START, q + 1) as Quality)}
         />}
-        <World speed={speed} sound={sound} effects={effects} onReady={reveal} />
+        <World speed={speed} effects={effects} onReady={reveal} />
       </Canvas>
-      <div className="absolute bottom-4 right-4 flex items-stretch gap-2">
-        <SoundButton on={sound !== null} onToggle={toggleSound} />
-        <SpeedControl speed={speed} onChange={setSpeed} />
-      </div>
+      <SpeedControl speed={speed} onChange={setSpeed} />
     </div>
   );
 }
