@@ -16,6 +16,7 @@ This repository holds the real-time 3D version of the installation. Visitors wal
 
 - **Drag** to orbit, **scroll or pinch** to zoom.
 - **1x to 4x** speeds up the robot. Falling bars always obey real time.
+- **Sound** turns the robot's motors and the falling gold on or off. It starts silent.
 - **Hover or tap the title** to read about the work.
 
 The cycle never repeats exactly:

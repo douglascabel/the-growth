@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
+import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Impact, type Sim } from './growth-sim';
 const PROBE_ITERATIONS=24;
 /** Rubber sheath against gold. */
 const CABLE_FRICTION=.7;
@@ -12,6 +12,10 @@ const IMPACT_BAR=1.8;
 /** A tower bar slower than this (m/s) is steadied; faster, it is falling. */
 const STEADY_SPEED=.25;
 const TOWER_DAMPING={linear:.85,angular:1.2},FREE_DAMPING={linear:.02,angular:.3};
+/** Changes of speed (m/s) below this are resting contact, not a blow. */
+const AUDIBLE_BLOW=.12;
+/** Turns count as blows by the speed they give a bar's ends. */
+const HALF_BAR=BAR.L/2;
 import { robotContacts } from './robot-kinematics';
 import { CABLE_LINKS } from './supply-cables';
 /**
@@ -46,7 +50,10 @@ export async function createDynamics():Promise<Dynamics> {
   const tapered=new Set<number>();
   let quietTime=0,top=0;
   let robot:RAPIER.RigidBody[]=[];
+  /** Each free bar's velocity after the last step, kept only while someone listens for blows. */
+  const before=new Map<number,number[]>();
   const reset=()=>{
+    before.clear();
     world?.free();world=new RAPIER.World({x:0,y:-9.81,z:0});
     // Solid metal: stiff contacts so a 1.3 m stack neither sags nor sways like rubber.
     world.integrationParameters.contact_natural_frequency=800;world.numSolverIterations=32;
@@ -136,7 +143,7 @@ export async function createDynamics():Promise<Dynamics> {
       if(body.linearDamping()!==damping.linear){body.setLinearDamping(damping.linear);body.setAngularDamping(damping.angular);}
       const kick=s.releaseKick;
       if(kick?.index===i&&body.bodyType()===RAPIER.RigidBodyType.Dynamic){
-        body.setLinvel({x:kick.v[0],y:kick.v[1],z:kick.v[2]},true);body.setAngvel({x:kick.w[0],y:kick.w[1],z:kick.w[2]},true);delete s.releaseKick;
+        body.setLinvel({x:kick.v[0],y:kick.v[1],z:kick.v[2]},true);body.setAngvel({x:kick.w[0],y:kick.w[1],z:kick.w[2]},true);delete s.releaseKick;before.delete(i);
       }
       // A standing tower's bottom bars lie on the slab like gold on cement: they cannot sink into
       // it. A dynamic stack on a static floor sags into it by ~0.1 mm per story (3 mm for a full
@@ -206,14 +213,41 @@ export async function createDynamics():Promise<Dynamics> {
       }
       world.step();
     }
+    const listening=s.onImpact,blows=new Map<number,number>();if(!listening)before.clear();
     let fallen=false,quiet=true;top=0;
     for(const [i,body] of bodies){
-      const b=s.bars[i];if(!b||(s.active===i&&s.carry))continue;
+      const b=s.bars[i];if(!b||(s.active===i&&s.carry)){before.delete(i);continue;}
       const p=body.translation(),q=body.rotation();b.p=[p.x,p.y,p.z];b.q={...q};
       const v=body.linvel(),a=body.angvel(),speed=Math.hypot(v.x,v.y,v.z);if(speed>.025||Math.hypot(a.x,a.y,a.z)>.1)quiet=false;
       top=Math.max(top,speed);
+      if(listening){
+        // Whatever gravity does not explain was a blow.
+        const last=before.get(i);
+        if(last){
+          const blow=Math.hypot(v.x-last[0]!,v.y-last[1]!+(body.isDynamic()&&speed>.05?9.81*dt:0),v.z-last[2]!)+HALF_BAR*Math.hypot(a.x-last[3]!,a.y-last[4]!,a.z-last[5]!)/2;
+          if(blow>AUDIBLE_BLOW)blows.set(i,blow);
+        }
+        before.set(i,[v.x,v.y,v.z,a.x,a.y,a.z]);
+      }
       // Flat either way up is standing; only a real lean or drop is a fall.
       if(b.inTower&&b.layer>1&&(Math.abs(1-2*(q.x*q.x+q.z*q.z))<.85||p.y<(b.layer+.5)*BAR.H*.75))fallen=true;
+    }
+    if(listening&&blows.size){
+      const owner=new Map([...bodies].map(([i,body])=>[body.collider(0).handle,i]));
+      for(const [i,speed] of blows){
+        const body=bodies.get(i)!,mine=body.collider(0),p=body.translation();let on:Impact['on']='floor',echo=false,touched=false;
+        world.contactPairsWith(mine,other=>{
+          let touching=false;world.contactPair(mine,other,m=>{touching||=m.numSolverContacts()>0;});
+          if(!touching)return;
+          touched=true;
+          const j=owner.get(other.handle);if(j===undefined)return;
+          on='bar';
+          // Two bars meeting are one blow: the harder hit of the two speaks.
+          const theirs=blows.get(j)??0;if(theirs>speed||theirs===speed&&j<i)echo=true;
+        });
+        if(!touched&&speed<.5)continue; // steadied or let go, not struck
+        if(!echo)listening({p:[p.x,p.y,p.z],speed,on});
+      }
     }
     quietTime=quiet?quietTime+dt:0;return fallen;
   }};

@@ -82,6 +82,8 @@ export type Bar = { p:Vec; yaw:number; pitch:number; roll:number; visible:boolea
   rights?:number;
   /** No clear floor or hand pose to turn it over: it may be squared in the jaws as a last resort. */
   stuck?:boolean };
+/** A bar struck something: its sudden change of speed (m/s), where, and whether it met metal or the floor. */
+export type Impact = { p:Vec; speed:number; on:'bar'|'floor' };
 export type Dynamics = { reset:()=>void; step:(s:Sim,dt:number)=>boolean; settled:()=>boolean; chooseRemoval?:(s:Sim,candidates:number[],routes?:{index:number;side:number}[])=>number|undefined;
   /** Incremental push probe of one bar; each next() advances a few physics steps. */
   probe?:(s:Sim,index:number,side:number)=>Generator<void,{index:number;stable:boolean;motion:number}|undefined,void>; };
@@ -93,6 +95,8 @@ export type Sim = {
   /** Jaw-axis turn about the tool axis (0: jaws horizontal), so the hand can match a tilted bar. */
   toolRoll:number;
   active:number; moves:number; removalHistory:number[]; rig:RigProfile;
+  /** Told of every blow while someone listens; costs nothing when unset. */
+  onImpact?:(hit:Impact)=>void;
   physics?:Dynamics; random:()=>number; tower:{x:number;z:number}; layers:number;
   /** Hold (fixed when the jaws close): signed pad offset along the bar's +length axis, height and yaw relative to the tool. */
   generation:number; source?:{p:Vec;yaw:number;q?:Quat;entry:Vec;entryYaw:number;entryTilt:number;entryRoll:number;along?:number;

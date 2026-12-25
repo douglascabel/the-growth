@@ -5,10 +5,12 @@ import { OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { SMAAPreset, ToneMappingMode } from "postprocessing";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Volume2, VolumeX } from "lucide-react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
 import { photographSunScreen, screenSun } from "@/lib/sun-screen";
+import { createSoundscape, type Soundscape } from "@/lib/soundscape";
 import { mergeStatic } from "@/lib/merge-static";
 import { paintMaps } from "@/lib/procedural-textures";
 import { goldCavityUrl, goldColorUrl, goldReliefUrl, goldRoughnessUrl, robotUrl } from "@/lib/scene-assets";
@@ -153,8 +155,9 @@ function useGoldMaterial() {
       texture.anisotropy = 16;
     }
     return new THREE.MeshPhysicalMaterial({
-      // The supplied wear maps give the surface life; the tint is the gold alloy colour.
-      color: "#e0ab38", map: colorMap, roughnessMap, metalness: 1, roughness: .19, envMapIntensity: 1.5,
+      // The supplied wear maps give the surface life, and at full strength the satin of cast gold
+      // handled for years rather than a mirror's polish; the tint is the gold alloy colour.
+      color: "#e0ab38", map: colorMap, roughnessMap, metalness: 1, roughness: 1, envMapIntensity: 1.15,
       bumpMap: reliefMap, bumpScale: GOLD_STAMP_DEPTH, aoMap: cavityMap, aoMapIntensity: 1,
     });
   }, [colorMap, roughnessMap, reliefMap, cavityMap]);
@@ -252,7 +255,7 @@ function Bars({ sim, geometry, material }: { sim: ReturnType<typeof createSim>; 
   );
 }
 
-function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number }) {
+function Stepper({ sim, geometry, robot, speed, sound }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number; sound:Soundscape|null }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
   const gl = useThree((state) => state.gl);
@@ -273,9 +276,15 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
     Object.assign(window, { __growth: debug });
     return () => { Reflect.deleteProperty(window, "__growth"); };
   }, [sim, robot, camera, controls, gl]);
+  useEffect(() => {
+    if (!sound) return;
+    sim.onImpact = sound.impact;
+    return () => { delete sim.onImpact; };
+  }, [sim, sound]);
   useFrame((_, d) => {
     // Playback speed runs the robot's clock faster; falling bars keep real-time gravity.
     if (ready.current) stepSim(sim, d, speed);
+    if (ready.current) sound?.update(sim, d, camera);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
   }, -1);
   return null;
@@ -420,7 +429,7 @@ const paleSky = (sky: { material: THREE.ShaderMaterial } | null) => {
   sky.material.needsUpdate = true;
 };
 
-function World({ speed, effects, onReady }: { speed:number; effects:boolean; onReady: () => void }) {
+function World({ speed, sound, effects, onReady }: { speed:number; sound:Soundscape|null; effects:boolean; onReady: () => void }) {
   const lingotGeometry = useLingotGeometry();
   const gold = useGoldMaterial();
   const obj = useOptionalRobot();
@@ -474,7 +483,7 @@ function World({ speed, effects, onReady }: { speed:number; effects:boolean; onR
           <Robot sim={sim} obj={obj ?? null} />
           <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
-        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} />
+        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} sound={sound} />
       </Suspense>
 
       <OrbitControls
@@ -510,7 +519,7 @@ const SPEEDS = [1, 2, 3, 4] as const;
 function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:number) => void }) {
   return (
     <div role="radiogroup" aria-label="Playback speed"
-      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
+      className="flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
       {SPEEDS.map((value) => (
         <button key={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
           className={`min-w-10 rounded-full px-3 py-1.5 font-medium tabular-nums transition-colors ${
@@ -522,10 +531,30 @@ function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:numbe
   );
 }
 
+function SoundButton({ on, onToggle }: { on:boolean; onToggle:() => void }) {
+  const Icon = on ? Volume2 : VolumeX;
+  return (
+    <button type="button" aria-pressed={on} aria-label="Sound" title={on ? "Turn sound off" : "Turn sound on"} onClick={onToggle}
+      className={`flex items-center gap-1.5 rounded-full border border-gold/30 px-3 text-xs font-medium shadow-sm backdrop-blur transition-colors ${
+        on ? "bg-gold text-neutral-950" : "bg-neutral-950/75 text-gold/75 hover:text-gold"}`}>
+      <Icon aria-hidden className="size-4" />Sound
+    </button>
+  );
+}
+
 export default function GrowthScene({ onReady }: { onReady: () => void }) {
   const [speed, setSpeed] = useState(1);
   const [quality, setQuality] = useState<Quality>(START);
   const [effects, setEffects] = useState(START > 0), [watching, setWatching] = useState(false);
+  // Silent until asked: browsers allow sound only after a click, and a gallery visitor expects as much.
+  const player = useRef<Soundscape | null>(null), [sound, setSound] = useState<Soundscape | null>(null);
+  const toggleSound = () => {
+    if (sound) { sound.stop(); setSound(null); return; }
+    player.current ??= createSoundscape();
+    player.current?.start();
+    setSound(player.current);
+  };
+  useEffect(() => () => { player.current?.close(); player.current = null; }, []);
   const reveal = useCallback(() => { onReady(); setWatching(true); }, [onReady]);
   return (
     <div id="growth" className="relative h-full w-full">
@@ -545,9 +574,12 @@ export default function GrowthScene({ onReady }: { onReady: () => void }) {
           onDecline={() => { if (quality) setQuality(q => Math.max(0, q - 1) as Quality); else setEffects(false); }}
           onIncline={() => setQuality(q => Math.min(START, q + 1) as Quality)}
         />}
-        <World speed={speed} effects={effects} onReady={reveal} />
+        <World speed={speed} sound={sound} effects={effects} onReady={reveal} />
       </Canvas>
-      <SpeedControl speed={speed} onChange={setSpeed} />
+      <div className="absolute bottom-4 right-4 flex items-stretch gap-2">
+        <SoundButton on={sound !== null} onToggle={toggleSound} />
+        <SpeedControl speed={speed} onChange={setSpeed} />
+      </div>
     </div>
   );
 }
