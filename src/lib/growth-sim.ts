@@ -103,7 +103,11 @@ export type Sim = {
     /** The grip chosen for this bar, fixed for the whole pick. */
     grip?:GripPlan;
     /** Hand pose in which a bar is turned over and let go. */
-    turn?:{tool:Vec;yaw:number;tilt:number;roll:number}}; released:boolean;
+    turn?:TurnPlan;
+    /** Jaw opening that only loosens the grip, the bar still kept between the fingers. */
+    slack?:number;
+    /** The hand is at work on the floor, at true pace whatever the playback speed. */
+    careful?:boolean}; released:boolean;
   /** Pads close to this half-gap on the held bar (narrower when it is gripped across its height). */
   gripGap?:number;
   /** The last fall happened during construction, so the tower is started afresh. */
@@ -259,7 +263,11 @@ const PEAK=1.5;
 /** A pose the hand moves into at `pace`; the flags hold for the move that starts here. */
 type Key={p:Vec;yaw:number;tilt:number;roll?:number;pace:Pace;carry?:boolean;closed?:boolean;pushing?:boolean;
   /** The move into this key is point-to-point (joint-interpolated): free space, no straight-line path needed. */
-  ptp?:boolean};
+  ptp?:boolean;
+  /** A straight move, unless it would crawl through the wrist singularity: then point-to-point. */
+  supple?:boolean};
+/** Longest a "supple" move may take in a straight line, s. */
+const CRAWL=4;
 const turn=(a:number)=>Math.abs(Math.atan2(Math.sin(a),Math.cos(a)));
 /** Travel moves that turn A1 more than this swing round the base instead of cutting across it. */
 const SWING=.3;
@@ -428,13 +436,14 @@ function animate(s:Sim,keys:Key[],t:number,times:number[]):{seg:number;u:number;
   for(let i=0;i<keys.length-1;i++){
     const a=keys[i]!,b=keys[i+1]!,last=i===keys.length-2;
     if(times[i]===undefined){
-      if(b.ptp){
+      const straight=b.ptp?Infinity:segmentTime(a,b,s.rig);
+      if(b.ptp||b.supple&&straight>CRAWL){
         // Free-space move: interpolate the joints, not the tool. It starts on the arm's actual
         // wrist branch and ends on the bent-down one, so no axis ever spins through the singularity.
         const ja=solveIK(a.p,a.yaw,s.rig,a.tilt,s.joints,a.roll??0),free=solveIK(b.p,b.yaw,s.rig,b.tilt,undefined,b.roll??0);
         const jb={...free,yaw:wrapNear(free.yaw,ja.yaw),forearm:wrapNear(free.forearm,ja.forearm),roll:wrapNear(free.roll,ja.roll)};
         ends[i]=clearPath(s,ja,jb,b.pace);times[i]=Math.max(b.pace.min,ends[i]!.time);
-      }else times[i]=segmentTime(a,b,s.rig);
+      }else times[i]=straight;
     }
     const duration=times[i]!;
     if(t<start+duration||last){
@@ -609,7 +618,7 @@ function handOverlap(bars:Bar[],tool:Vec,pose:{yaw:number;tilt:number;roll:numbe
 /** Hand leans tried about the jaw axis, and the least A5 bend allowed at a grip. */
 const LEANS=[0,.15,-.15,.3,-.3,.45,-.45],MIN_BEND=.3;
 /** Turns in the air before an upside-down bar is placed as it lies. */
-const RIGHT_TRIES=3;
+const RIGHT_TRIES=5;
 type GripPlan={tool:Vec;yaw:number;tilt:number;roll:number;up:Vec;jaw:Vec;along:number;depth:number;gap:number;
   /** Bar pose in the hand once seated square; `turned` also stands a side-gripped bar on its base. */
   rel:{p:Vec;q:Quat};turned:Quat;side:boolean;
@@ -676,7 +685,7 @@ function pickKeys(s:Sim,source:NonNullable<Sim['source']>,g:GripPlan,levelYaw:nu
   return [
     {p:source.entry,yaw:source.entryYaw,tilt:source.entryTilt,roll:source.entryRoll,pace:TRAVEL},
     {p:lift,...hand,pace:TRAVEL,ptp:true},
-    {p:near,...hand,pace:APPROACH},
+    {p:near,...hand,pace:APPROACH,supple:true},
     {p:g.tool,...hand,pace:CAREFUL,closed:true},                     // jaws close on the bar end
     {p:g.tool,...hand,pace:DWELL,...held},
     {p:near,...hand,pace:CAREFUL,...held},                          // SEG_LIFT: straight off the pile
@@ -722,22 +731,24 @@ function placeActive(s:Sim,p:Placement,done:()=>void) {
   if(finished){finishActive(s);done();}
 }
 /**
- * Lean of the hand below level as it sets a turned bar down, best first. Onto its base (H) a bar
- * tips safely from a steep lean. Onto its flank (W) the hand stays level: its fingers reach past
- * the middle of the bar there, and from any lean it would roll on over them, upside down again.
+ * How the bar slopes as it is set down, best first. Onto its base (H) the hand leans below level by
+ * this much, and the bar tips off it. Onto its flank (W) the bar would roll over a finger drawn from
+ * under its side, upside down again: instead its far end is lowered until it touches, and the finger
+ * slides out along the bar, letting the held end down.
  */
-const SET_LEAN={H:[.75,.65,.55,.45,.35,.2,0],W:[0]};
+const SET_LEAN={H:[.75,.65,.55,.45,.35,.2,0],W:[.1,.15,.2,.25,.3,.35,.4,.45,.5,.55,.6]};
 /** The bar's low edge is brought this close to the floor before the jaws open, and no part of the hand comes nearer than the next. */
 const SET_GAP=.003,HAND_GAP=.006;
 /** Extra heights tried where the arm cannot come that low. */
 const SET_RAISE=[0,.03,.06,.1,.15];
 /** How far the open hand draws back to let the bar slide off its lower finger. */
-const SET_BACK=.1;
+const SET_BACK=.09;
 /**
  * Lift a bar, turn it in the air and set it down on clear floor on the face wanted: `H` stamped
  * face up, `W` on its side (an upside-down bar, which is then turned again). The hand stays beside
- * the bar and leans, so the bar's far edge comes down to the slab. The jaws open, the bar settles
- * on the lower finger, and as the hand draws back it slides off and tips over its own edge.
+ * the bar and leans, so the bar's far edge (or far end, `SET_LEAN`) comes down to the slab. The jaws
+ * open, the bar settles on the lower finger, and as the hand draws back it slides off and tips over
+ * its own edge.
  */
 function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
@@ -758,20 +769,25 @@ function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
     source.turn=plan;if(fewest>0)s.handClear=false;
   }
   const lift=clampHeight(g.tool,s.rig,g.tool[1]+.32),held={carry:true,closed:true},hand={yaw:plan.yaw,tilt:plan.tilt,roll:plan.roll};
-  const back=plus(plan.tool,scale(toolAxes(plan.yaw,plan.tilt,plan.roll).t,-SET_BACK)),SEG_SET=10;
+  const back=plus(plan.tool,scale(plan.back,SET_BACK)),SEG_SET=10;
   const {seg,u,done}=animate(s,chainYaws([
     ...pickKeys(s,source,g,levelYaw,lift),
     {p:up(plan.tool,.25),...hand,pace:TRAVEL,...held,ptp:true},
     {p:up(plan.tool,NEAR),...hand,pace:APPROACH,...held},
     {p:plan.tool,...hand,pace:CAREFUL,...held},
     {p:plan.tool,...hand,pace:DWELL},                               // SEG_SET: jaws open
-    {p:back,...hand,pace:CAREFUL},                                  // the bar slides off the lower finger
+    {p:plan.tool,...hand,pace:DWELL},                               // the bar settles on the lower finger
+    {p:back,...hand,pace:target==='W'?SLIDE_OUT:CAREFUL},           // and slides off it
+    {p:back,...hand,pace:DWELL},
     {p:up(back,.2),...hand,pace:APPROACH},
   ]),s.phaseT,source.times??=[]);
   s.gripGap=g.gap;
   if(s.carry)hold(s,b,canonical,seg>SEG_LIFT?1:seg===SEG_LIFT?u:0);
   // Let go: from here the fingers are solid to this bar (`settingDown`) and the hand keeps true pace.
+  source.careful=seg>=SEG_SET-1&&seg<=SEG_SET+2;
   if(seg>=SEG_SET)s.released=true;
+  // Fully open, the fingers swing back and no longer reach under the middle of a bar on its flank: loosen only.
+  if(target==='W'&&seg>=SEG_SET&&seg<=SEG_SET+1)source.slack=g.gap+SLACK;else delete source.slack;
   if(done){b.rights=(b.rights??0)+1;finishActive(s);}
 }
 /** A bar turned over has just been let go: it rests on, and slides off, the hand's lower finger. */
@@ -784,43 +800,58 @@ export function barFoot(q:Quat):number {
   return low;
 }
 /** Lowest point of the hand, open or closed, relative to its tool point. */
-function handFoot(t:Vec,j:Vec):number {
+function handFoot(t:Vec,j:Vec,widest=GRIPPER_OPEN_HALF_GAP):number {
   let low=0;
-  for(const gap of [GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP])
+  for(const gap of [widest,GRIPPER_CLOSED_HALF_GAP])
     low=Math.min(low,t[1]*fingertipDepth(gap)-Math.abs(j[1])*(gap+GRIPPER_FINGER_RADIUS)-GRIPPER_FINGER_RADIUS);
   for(const d of [.12,.18,.25,.33])low=Math.min(low,-t[1]*d-.05);
   return low;
 }
-/** Slope of the tapered bar's long flanks from square. */
-const FLANK=Math.atan2((BAR.W-BAR_TOP.W)/2,BAR.H);
-type TurnPlan={tool:Vec;yaw:number;tilt:number;roll:number};
+/** Lowest the wrist centre may come beside a bar set on the floor: its housing is 8 cm thick. */
+const WRIST_FLOOR=.1;
+/** Drawing the finger out along a bar on its flank. */
+const SLIDE_OUT:Pace={v:.06,w:.4,min:.7};
+/** Extra opening of each finger that lets a bar go without the fingertips drawing back from under it. */
+const SLACK=.004;
+/** Slope of the finger that carries a bar being laid on its flank: from -.1 to 0 all is well, at -.12 the bar rolls over the fingertip. */
+const FINGER_RISE=-.05;
+/** `back` is the way the hand draws back once the bar is let go. */
+type TurnPlan={tool:Vec;yaw:number;tilt:number;roll:number;back:Vec};
 /** Hand pose that holds the bar over `spot` with the wanted face down, reachable and clear of the singularity. */
 function turnPlan(s:Sim,spot:Vec,canonical:{p:Vec;q:Quat},refYaw:number,target:'H'|'W'):TurnPlan|undefined {
   const r=Math.hypot(spot[0]-ROBOT_BASE.x,spot[2]-ROBOT_BASE.z)||1,radial:Vec=[(spot[0]-ROBOT_BASE.x)/r,0,(spot[2]-ROBOT_BASE.z)/r];
   const lateral:Vec=[-radial[2],0,radial[0]],upv:Vec=[0,1,0];
-  for(const raise of SET_RAISE)for(const lean of SET_LEAN[target]){
+  // Which end of the bar the hand holds.
+  const held=Math.sign(-qRot(qConj(canonical.q),canonical.p)[0])||1;
+  // Let go from any higher on its side, it would roll over.
+  for(const raise of target==='W'?[0]:SET_RAISE)for(const lean of SET_LEAN[target]){
     let best:TurnPlan|undefined,score=-Infinity;
     for(const d of [radial,scale(radial,-1),lateral,scale(lateral,-1)])for(const w of target==='W'?[1,-1]:[1]){
       // Bar axes in the world: length along d; stamped face up (H) or on its side (W up or down).
       const X=d,flat=cross(scale(upv,w),X);
-      // On its side it lands on its slanted flank, so it is that flank which is level at no lean.
-      const Y0=target==='H'?upv:plus(scale(flat,Math.cos(FLANK)),scale(upv,-Math.sin(FLANK))),Z0=cross(X,Y0);
-      // Lean the hand down, and the bar in it, about the bar's length.
-      const level=qRot(qMul(qFromAxes(X,Y0,Z0),qConj(canonical.q)),[0,-1,0]),a0=cross(X,level)[1]>0?-lean:lean;
-      const spin=(v:Vec):Vec=>plus(scale(v,Math.cos(a0)),scale(cross(X,v),Math.sin(a0)));
-      const Y=spin(Y0),barQ=qFromAxes(X,Y,spin(Z0));
+      // On its side the finger under it is all but level: the slanted flank rolls the bar on towards
+      // the fingertip as it settles, and any steeper it would go right over.
+      const Y0=target==='H'?upv:plus(scale(flat,Math.cos(FINGER_RISE)),scale(upv,Math.sin(FINGER_RISE))),Z0=cross(X,Y0);
+      // Lean the hand down, and the bar in it, about the bar's length; or the held end up, about its width.
+      const level=qRot(qMul(qFromAxes(X,Y0,Z0),qConj(canonical.q)),[0,-1,0]),sideways=target==='W',axis=sideways?flat:X;
+      const a0=(sideways?cross(flat,X)[1]*held<0:cross(X,level)[1]>0)?-lean:lean;
+      const spin=(v:Vec):Vec=>plus(plus(scale(v,Math.cos(a0)),scale(cross(axis,v),Math.sin(a0))),scale(axis,dot(axis,v)*(1-Math.cos(a0))));
+      const Y=spin(Y0),barQ=qFromAxes(spin(X),Y,spin(Z0));
       const T=qMul(barQ,qConj(canonical.q)),t=qRot(T,[0,-1,0]),j=qRot(T,[1,0,0]);
       const a=toolAngles(t,j,refYaw);
       // The jaws are symmetric but the bar is not: keep the turn that leaves the wanted face down.
       let T2=toolQuat(a.yaw,a.tilt,a.roll);
       if(dot(qRot(qMul(T2,canonical.q),[0,1,0]),Y)<.9){a.roll+=Math.PI;T2=toolQuat(a.yaw,a.tilt,a.roll);}
-      const centre=qRot(T2,canonical.p),height=raise+Math.max(SET_GAP-barFoot(barQ)-centre[1],HAND_GAP-handFoot(t,j));
+      const centre=qRot(T2,canonical.p),barLow=SET_GAP-barFoot(barQ)-centre[1],handLow=HAND_GAP-handFoot(t,j,sideways?GRIPPER_CLOSED_HALF_GAP+SLACK:undefined);
+      // Too flat for its far end to touch before the hand does.
+      if(sideways&&barLow<handLow)continue;
+      const height=raise+Math.max(barLow,handLow),back=sideways?scale(X,held):scale(t,-1);
       const tool:Vec=[spot[0]-centre[0],height,spot[2]-centre[2]];
-      if(!canReachPose(tool,a.yaw,a.tilt,s.rig)||!canReachPose(plus(tool,scale(t,-SET_BACK)),a.yaw,a.tilt,s.rig))continue;
+      if(!canReachPose(tool,a.yaw,a.tilt,s.rig,WRIST_FLOOR)||!canReachPose(plus(tool,scale(back,SET_BACK)),a.yaw,a.tilt,s.rig,WRIST_FLOOR))continue;
       const bend=Math.abs(solveIK(tool,a.yaw,s.rig,a.tilt,undefined,a.roll).wrist);
       if(bend<MIN_BEND)continue;
       const sc=-Math.abs(bend-1.4);
-      if(sc>score){score=sc;best={tool,...a};}
+      if(sc>score){score=sc;best={tool,...a,back};}
     }
     if(best)return best;
   }
@@ -1130,7 +1161,7 @@ export function stepSim(s:Sim,dtRaw:number,speed=1) {
   // Work on the stack runs at true pace whatever the playback speed: fingertip pushes, and in
   // construction everything from letting a bar go on the tower to backing off after pushing it
   // home. Faster, the stack gets no real time to settle between bars and slowly walks off its slots.
-  const atTower=s.pushing||s.phase==='build'&&s.active>=0&&s.released;
+  const atTower=s.pushing||s.source?.careful||s.phase==='build'&&s.active>=0&&s.released&&!s.source?.turn;
   const robotDt=dt*(atTower?1:speed);s.t+=dt;s.phaseT+=robotDt;
   if(s.phase==='settle'){
     if(s.phaseT>2&&(s.physics?.settled()??true)){s.phase='build';s.phaseT=0;}
@@ -1139,7 +1170,7 @@ export function stepSim(s:Sim,dtRaw:number,speed=1) {
     // perpetually jittering tower frozen in a blank deconstruction phase.
     if(s.active>=0||s.phaseT>1.5&&((s.physics?.settled()??true)||s.phaseT>REMOVE_SETTLE_TIMEOUT))stepRemove(s);
   }
-  const target=s.carry?s.gripGap??GRIPPER_CLOSED_HALF_GAP:s.closed?GRIPPER_CLOSED_HALF_GAP:GRIPPER_OPEN_HALF_GAP,travel=GRIPPER_JAW_SPEED*robotDt;
+  const target=s.carry?s.gripGap??GRIPPER_CLOSED_HALF_GAP:s.closed?GRIPPER_CLOSED_HALF_GAP:s.source?.slack??GRIPPER_OPEN_HALF_GAP,travel=GRIPPER_JAW_SPEED*robotDt;
   s.jaw=Math.abs(target-s.jaw)<=travel?target:s.jaw+Math.sign(target-s.jaw)*travel;
   const fallen=s.physics?.step(s,dt);
   if(fallen&&(s.phase==='remove'||s.phase==='build')&&s.placed>=6){if(s.phase==='build')s.fallFromBuild=true;s.phase='collapse';s.phaseT=0;s.carry=false;s.closed=false;s.active=-1;delete s.source;delete s.planner;s.pushing=false;s.blocked=0;s.nextRemovalCheck=0;}
@@ -1299,11 +1330,11 @@ export function forwardKinematics(q:Joints,rig:RigProfile=RIG):{p:Vec;t:Vec;j:Ve
 }
 /** Reach margins: stay short of full stretch, out of the base column, and inside the A5 range. */
 const REACH_MARGIN=.04, MIN_REACH_RADIUS=.7, WRIST_LIMIT=2.18;
-export function canReachPose(p:Vec,toolYaw:number,tilt:number,rig:RigProfile=RIG):boolean {
+export function canReachPose(p:Vec,toolYaw:number,tilt:number,rig:RigProfile=RIG,wristFloor=.15):boolean {
   if(p[1]<0)return false;
   const {S_F,S_Y,L1,L2}=rigDimensions(rig),W=wristCentre(p,toolYaw,tilt,rig);
   const radius=Math.hypot(W[0]-rig.yaw[0],W[2]-rig.yaw[2]);
-  if(radius<MIN_REACH_RADIUS||W[1]<.15)return false;
+  if(radius<MIN_REACH_RADIUS||W[1]<wristFloor)return false;
   const d=Math.hypot(radius-S_F,W[1]-S_Y);
   if(d>L1+L2-REACH_MARGIN||d<Math.abs(L1-L2)+.3)return false;
   return Math.abs(solveIK(p,toolYaw,rig,tilt).wrist)<=WRIST_LIMIT;

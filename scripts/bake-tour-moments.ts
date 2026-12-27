@@ -6,7 +6,7 @@
  * few bars and pulls low ones only, until the tower goes. The physics is the usual one. A fall is
  * kept if it brings most of the tower down, and does so again from its saved moment at any frame rate.
  *
- *   bun scripts/bake-tour-moments.ts        (about four minutes)
+ *   bun scripts/bake-tour-moments.ts        (about ten minutes)
  *
  * Re-run it when the choreography or the physics changes, then look at every shot again.
  */
@@ -14,11 +14,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDynamics } from "../src/lib/growth-physics";
-import { createSim, eligibleBars, planRemoval, stepSim, type Sim } from "../src/lib/growth-sim";
+import { barAxes, createSim, eligibleBars, planRemoval, stepSim, type Sim } from "../src/lib/growth-sim";
 import { playMoment, takeMoment, type Moment } from "../src/lib/tour-moments";
 import type { MomentName } from "../src/lib/tour-timeline";
 
 const STEP = 1 / 60, FEWEST_FALLEN = 45, SEEDS = 12, LOW = 14;
+/** Bars standing in the second tower when the film leaves it. */
+const REBUILT = 30;
 const seeded = (seed: number) => { let r = seed; return () => { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; return r / 4294967296; }; };
 async function newSim(seed: number): Promise<Sim> {
   const random = seeded(seed); for (let i = 0; i < seed; i++) random();
@@ -38,16 +40,21 @@ class Tape {
 }
 type Moments = Partial<Record<MomentName, Moment>>;
 
+/** The bar whose grip is filmed, by how many stand already. */
+const GRIPPED = 3;
 /** The construction: once, the same every time. */
 async function build(): Promise<{ moments: Moments; finished: Moment }> {
   const s = await newSim(7), tape = new Tape(), moments: Moments = {};
   /** Bars whose laying is filmed, and how long before the hand lets go the shot starts. */
   const filmed: Record<number, [MomentName, number]> = { 8: ["place", 4], 56: ["rise", 5], 95: ["summit", 9] };
-  let released = false;
+  let released = false, carrying = false;
   while (s.phase !== "remove") {
     stepSim(s, STEP, 3);
     if (s.phase === "collapse") throw new Error("The tower fell while it was being built");
-    if (s.placed === 3 && s.active >= 0) moments.gather ??= takeMoment(s);
+    // Before a single bar is laid: the pile as it fell.
+    if (s.phase === "build" && s.placed === 0 && s.active >= 0) moments.chaos ??= takeMoment(s);
+    if (s.placed === GRIPPED && !moments.grip) { tape.record(s); if (s.carry && !carrying) moments.grip = tape.before(2.2); }
+    carrying = s.carry;
     const shot = filmed[s.placed];
     if (shot) tape.record(s);
     // A bar being turned over is let go too, but on the floor.
@@ -55,6 +62,9 @@ async function build(): Promise<{ moments: Moments; finished: Moment }> {
     if (now && !released && shot) moments[shot[0]] = tape.before(shot[1]);
     released = now;
   }
+  // A bar pulled out in close-up must show its stamp.
+  const wrong = s.bars.flatMap((b, i) => b.inTower && barAxes(b).H[1] < .9 ? [i] : []);
+  if (wrong.length) throw new Error(`Bars not stamp up in the tower: ${wrong.join(", ")}`);
   return { moments, finished: takeMoment(s) };
 }
 
@@ -112,7 +122,10 @@ async function takeApart(seed: number, finished: Moment): Promise<{ moments: Mom
       // Play it out, whatever still stands included, to the first bar of the next tower.
       playMoment(s, fall);
       for (let t = 0; t < 600 && (s.phase !== "build" || s.active < 0); t += STEP) stepSim(s, STEP, 4);
-      if (s.phase === "build") return { moments: { ...moments, fall, again: takeMoment(s) }, fell };
+      if (s.phase !== "build") return null;
+      const again = takeMoment(s);
+      for (let t = 0; t < 3000 && s.phase === "build" && (s.placed < REBUILT || s.active < 0); t += STEP) stepSim(s, STEP, 4);
+      if (s.phase === "build" && s.placed === REBUILT) return { moments: { ...moments, fall, again, rebuilt: takeMoment(s) }, fell };
     }
     return null;
   }

@@ -114,9 +114,9 @@ export default function TourCamera({ sim, shown, paused, onSpeed, onStaged }: {
     black.style.opacity = f.playing && !opening ? String(blackAt(f.time)) : "0";
     if (f.playing) for (const { at, event } of shot.events ?? []) if (local >= at && local - step < at) press(event);
 
-    const view = TOUR_STILL ? { ...TOUR_STILL, fov: shot.fov[0] } : cameraAt(shot, local, size.width / size.height);
+    const view = TOUR_STILL ? { ...TOUR_STILL, bank: 0, fov: shot.fov[0] } : cameraAt(shot, local, size.width / size.height);
     camera.position.set(...view.position);
-    camera.lookAt(target.set(...view.target));
+    camera.lookAt(target.set(...view.target)); camera.rotateZ(-view.bank);
     if (Math.abs(camera.fov - view.fov) > 1e-3) { camera.fov = view.fov; camera.updateProjectionMatrix(); }
   }, -2);
   return null;

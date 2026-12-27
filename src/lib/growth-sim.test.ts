@@ -342,15 +342,16 @@ describe('reach-limited sculpture',()=>{
    const s=createSim(()=>.37);s.bars.forEach((b,i)=>{
      const n=i<12,a=.5+(i%6)*.22,r=i<6?1.05:1.32,y=i*1.3,f=n?[0,Math.PI/2,Math.PI][i%3]!:0,sx=Math.sin(f/2),cx=Math.cos(f/2),sy=Math.sin(y/2),cy=Math.cos(y/2);
      b.p=n?[Math.cos(a)*r,.035,Math.sin(a)*r]:[-6+(i%10)*.2,.0206,-6+Math.floor(i/10)*.2];b.q={x:cy*sx,y:sy*cx,z:-sy*sx,w:cy*cx};b.yaw=y;});
+   let slowest=0;
    s.physics=await createDynamics();let last:{i:number;q:NonNullable<(typeof s.bars)[0]['q']>}|undefined,turn=0,sunk=0;
    for(let i=0;i<420*60&&s.placed<8;i++){
-     stepSim(s,1/60);const b=s.bars[s.active];
+     stepSim(s,1/60);const b=s.bars[s.active];slowest=Math.max(slowest,...s.source?.times??[]);
      if(b?.q&&s.carry){if(last?.i===s.active)turn=Math.max(turn,2*Math.acos(Math.min(1,Math.abs(b.q.x*last.q.x+b.q.y*last.q.y+b.q.z*last.q.z+b.q.w*last.q.w))));last={i:s.active,q:{...b.q}};}else last=undefined;
      // Lowest point of each bar's tapered body; the first second is the scatter settling.
      if(s.t>1)for(const x of s.bars.slice(0,12))for(const c of [-1,1])for(const d of [-1,1])for(const e of [-1,1])
        sunk=Math.min(sunk,x.p[1]+qRot(x.q!,[c*(d>0?.064:.0763),d*.0205,e*(d>0?.0237:.0306)])[1]);
    }
-   expect(s.placed).toBeGreaterThanOrEqual(8);expect(turn*180/Math.PI).toBeLessThan(6);expect(sunk).toBeGreaterThan(-.004);
+   expect(s.placed).toBeGreaterThanOrEqual(8);expect(turn*180/Math.PI).toBeLessThan(6);expect(slowest).toBeLessThan(9);expect(sunk).toBeGreaterThan(-.004);
    expect(s.bars.filter(b=>b.inTower).every(b=>barAxes(b).H[1]>.99)).toBe(true);
  },90000);
  it('sets turned bars down edge first, on its finger, so they tip over instead of dropping flat',async()=>{
@@ -364,15 +365,15 @@ describe('reach-limited sculpture',()=>{
      stepSim(s,1/60);const now=settingDown(s),b=s.bars[s.active];
      if(now&&!was&&b){
        const side=!!s.source?.grip?.side;turns++;watch={i:s.active,side,top:0,y:b.p[1],t:s.t};
-       // Its low edge all but touches the slab; an upside-down bar needs the level hand's own height.
-       expect(b.p[1]+barFoot(b.q!)).toBeLessThan(side?.01:.07);
+       // Its low edge, or far end, all but touches the slab.
+       expect(b.p[1]+barFoot(b.q!)).toBeLessThan(.01);
      }
      was=now;
      if(watch){
        const x=s.bars[watch.i]!;watch.top=Math.max(watch.top,(watch.y-x.p[1])*60);watch.y=x.p[1];
-       if(s.t-watch.t>1.5){
+       if(s.t-watch.t>4){
          const h=barAxes(x).H[1];
-         if(watch.side){expect(h).toBeGreaterThan(.99);expect(watch.top).toBeLessThan(.6);}else expect(Math.abs(h)).toBeLessThan(.3);
+         if(watch.side){expect(h).toBeGreaterThan(.99);expect(watch.top).toBeLessThan(.6);}else expect(Math.abs(barAxes(x).W[1])).toBeGreaterThan(.97);
          watch=undefined;
        }
      }

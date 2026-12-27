@@ -27,7 +27,7 @@ The cycle never repeats exactly:
 
 ### Filming it
 
-Add `?tour=1` to the address for a cinematic tour of about a minute, made to be recorded from the screen: eight shots edited back to back, from the first bars to the fall and the next beginning, in a loop. Inside a phase it cuts straight; from one phase to the next it fades through black. The robot and the physics run live in every shot.
+Add `?tour=1` to the address for a cinematic tour of about a minute, made to be recorded from the screen: ten shots edited back to back, from a drone flight over the chaos, through close-ups of the building and the taking apart, to the fall and the next tower, in a loop. Inside a phase it cuts straight; from one phase to the next it fades through black. The robot and the physics run live in every shot.
 
 | Address | What it does |
 |---|---|
