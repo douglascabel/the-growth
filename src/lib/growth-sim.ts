@@ -111,8 +111,8 @@ export type Sim = {
   /** False when no pick or turn left the hand room: it then must not press on loose bars. */
   handClear?:boolean;
   mode:'push'; side:number;
-  /** Tilt of the pulling hand for the current extraction, and the layer of the last bar chosen. */
-  pullTilt?:number; lastLayer?:number;
+  /** Tilts of the pulling and pushing hands for the current extraction, and the layer of the last bar chosen. */
+  pullTilt?:number; pushTilt?:number; lastLayer?:number;
   pushing:boolean; closed:boolean; recoveryHistory:number[]; blocked:number;
   removalScores?:{index:number;stable:boolean;motion:number}[];
   /** In-progress removal choice and its per-frame time budget in ms (Infinity: decide at once). */
@@ -134,12 +134,14 @@ export function placement(index:number, tower=TOWER):Placement {
   const layer=Math.floor(index/3),slot=index%3,offset=(slot-1)*SLOT,d=slotAxis(layer,tower);
   return {x:tower.x+d[0]*offset,z:tower.z+d[2]*offset,yaw:layerYaw(layer,tower),layer,slot};
 }
-export function eligibleBars(s:Sim):number[] {
+/** Bars that may be taken. `worn`: the tower has few complete stories left, so only its top row is spared. */
+export function eligibleBars(s:Sim,worn=false):number[] {
   const tower=s.bars.filter(b=>b.inTower);
   const layers=[...new Set(tower.map(b=>b.layer))];
   // A partial top row is not a story. Keep it and the highest complete story untouched.
   const highestCompleted=Math.max(-1,...layers.filter(layer=>tower.filter(b=>b.layer===layer).length===3));
-  return s.bars.flatMap((b,i)=>b.inTower&&b.layer<highestCompleted?[i]:[]);
+  const spared=worn?Math.max(-1,...layers):highestCompleted;
+  return s.bars.flatMap((b,i)=>b.inTower&&b.layer<spared?[i]:[]);
 }
 export function createSim(random=Math.random,rig:RigProfile=RIG):Sim {
   // A reproducible disorderly heap, already floor-adjacent, with no aligned supply columns.
@@ -183,10 +185,10 @@ export function freeSide(s:Sim,b:Bar):number {
   if(b.slot!==1)return b.slot===2?1:-1;
   return free(1)?1:free(-1)?-1:0;
 }
-export function strategicCandidates(s:Sim):number[] {
+export function strategicCandidates(s:Sim,worn=false):number[] {
   // One fingertip pushes the end while the other finger needs a free lane beside the bar:
   // outer bars always have one, a middle bar once a neighbour has been pulled.
-  const all=eligibleBars(s).filter(i=>{const b=s.bars[i];return !!b&&freeSide(s,b)!==0;});
+  const all=eligibleBars(s,worn).filter(i=>{const b=s.bars[i];return !!b&&freeSide(s,b)!==0;});
   // Start just below the protected top story.  A short push there has far less
   // load above it than a deep support, while the completed top remains intact.
   // Each support margin walks the whole tower: work it out once per bar, not per comparison.
@@ -862,33 +864,37 @@ const TIP=fingertipDepth(GRIPPER_CLOSED_HALF_GAP);
 /** How far below horizontal the pulling hand may point, squarest first: it reaches over from the robot side. */
 const PULL_TILTS=[0,15,30,45,60].map(a=>Math.PI/2-a*Math.PI/180);
 /**
- * Side push and opposite pull for an outer bar, all at its mid-height. The pushing tool is
- * horizontal; the pulling one may point down by up to 60 degrees, turning about its jaw axis so
+ * Side push and opposite pull for an outer bar, all at its mid-height. Either hand may point down by
+ * up to 60 degrees, turning about its jaw axis: the pushing fingertip stays on the same spot, and
  * the pads stay square on the bar's flanks.
  * `c` is the bar centre, `a` the push direction, `out` points away from the tower across the bar.
  * Each pose carries the horizontal tool direction.
  */
-export function removalPoses(c:Vec,a:Vec,out:Vec,pushed=PUSH_STROKE,after?:{c:Vec;a:Vec},pullTilt=Math.PI/2) {
+export function removalPoses(c:Vec,a:Vec,out:Vec,pushed=PUSH_STROKE,after?:{c:Vec;a:Vec},pullTilt=Math.PI/2,pushTilt=Math.PI/2) {
   // One closed finger meets the recessed end on the bar's centre line; the other stays outside the tower.
-  const contactAlong=-(BAR_CONTACT.L/2+TIP+GRIPPER_FINGER_RADIUS+.003),lateral=FINGER_SPREAD+.004;
-  const side=(v:Vec):Vec=>[v[0]+out[0]*lateral,v[1],v[2]+out[2]*lateral];
+  // Whatever the hand's tilt, the fingertip meets the same spot: the tool point sits TIP behind it.
+  const contactAlong=-(BAR_CONTACT.L/2+GRIPPER_FINGER_RADIUS+.003),lateral=FINGER_SPREAD+.004;
+  const pushDir:Vec=[a[0]*Math.sin(pushTilt),-Math.cos(pushTilt),a[2]*Math.sin(pushTilt)];
+  const side=(d:number):Vec=>plus(plus(along(c,a,d),scale(out,lateral)),scale(pushDir,-TIP));
   // The pads close on the end that now protrudes, between the cross layers above and below
   // and clear of the neighbours' recessed ends; the tool point sits half a bar behind them.
   // Once the pushed bar has come to rest, the pinch follows its real centre and heading.
   // Its length axis may droop a little where it sticks out: grip and pull along it, so the
   // inner end slides straight out instead of scraping down on the bar beneath.
   const c2=after?.c??c,a2=after?.a??a,h=Math.hypot(a2[0],a2[2])||1,back:Vec=[-a2[0]/h,0,-a2[2]/h],shift=after?0:pushed;
-  const pad=shift+BAR.L/2-(TIP-BAR.H/2)-.002,H=Math.PI/2;
+  const pad=shift+BAR.L/2-(TIP-BAR.H/2)-.002;
   const along3=(d:number):Vec=>after?plus(c2,scale(a2,d)):along(c2,a2,d);
   // The tool point sits half a bar height behind the pads, back up the (tilted) tool axis.
   const t:Vec=[back[0]*Math.sin(pullTilt),-Math.cos(pullTilt),back[2]*Math.sin(pullTilt)],hand=(d:number,off=0)=>plus(along3(d),scale(t,-(BAR.H/2+off)));
   return {
-    away:{p:side(along(c,a,contactAlong-.08)),t:a,tilt:H},contact:{p:side(along(c,a,contactAlong)),t:a,tilt:H},pushed:{p:side(along(c,a,contactAlong+PUSH_STROKE)),t:a,tilt:H},
+    away:{p:side(contactAlong-.08),t:a,tilt:pushTilt},contact:{p:side(contactAlong),t:a,tilt:pushTilt},pushed:{p:side(contactAlong+PUSH_STROKE),t:a,tilt:pushTilt},
     approach:{p:hand(pad,.06),t:back,tilt:pullTilt},pinch:{p:hand(pad),t:back,tilt:pullTilt},
     pulled:{p:hand(pad+TOWER_HALF+PULL_CLEAR+BAR.L/2-pushed),t:back,tilt:pullTilt},
   };
 }
 type HandPose={p:Vec;t:Vec;tilt:number};
+/** The pushing hand is level where it can be; for low and far bars it comes down from above. */
+const PUSH_TILTS=PULL_TILTS;
 /** The tilt, from the pose's own down to vertical, that bends A5 least while the arm still reaches. */
 function easiestTilt(pose:HandPose,rig:RigProfile):number {
   const yaw=toolYawFacing(pose.t);let best=pose.tilt,bend=Infinity;
@@ -898,7 +904,7 @@ function easiestTilt(pose:HandPose,rig:RigProfile):number {
   }
   return best;
 }
-function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;yaw:number;L:Vec},pullTilt=Math.PI/2) {
+function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;yaw:number;L:Vec},pullTilt=Math.PI/2,pushTilt=Math.PI/2) {
   const yaw=lengthYaw(b),a=barAxis(yaw).map(v=>v*side) as Vec,perp:Vec=[-a[2],0,a[0]];
   // Point `out` at the free lane beside the bar.
   const slots=slotAxis(b.layer,s.tower),free=freeSide(s,b)||1;
@@ -907,14 +913,14 @@ function removalFrame(s:Sim,b:Bar,side:number,pushed=PUSH_STROKE,rest?:{p:Vec;ya
   const roofY=Math.max(...s.bars.filter(x=>x.inTower&&x!==s.bars[s.active]).map(x=>x.p[1]+BAR.H/2))+.08;
   let after:{c:Vec;a:Vec}|undefined;
   if(rest){const d=rest.L,k=d[0]*a[0]+d[2]*a[2]>=0?1:-1;after={c:[...rest.p],a:scale(d,k)};}
-  const poses=removalPoses([...b.p],a,out,pushed,after,pullTilt),high=(pose:HandPose):HandPose=>({...pose,p:[pose.p[0],roofY,pose.p[2]]});
+  const poses=removalPoses([...b.p],a,out,pushed,after,pullTilt,pushTilt),high=(pose:HandPose):HandPose=>({...pose,p:[pose.p[0],roofY,pose.p[2]]});
   // Above the tower the pulling hand is free to tilt: take the easiest bend for the wrist there.
   const top=high(poses.approach);
   return {a,roofY,poses,awayHigh:high(poses.away),approachHigh:{...top,tilt:easiestTilt(top,s.rig)},over:clampHeight([b.p[0],roofY+.1,b.p[2]],s.rig,roofY+.1)};
 }
 /** The two legs of an extraction, each clear of the tower: the push, and the pull on the far side. */
-function extractionLegs(s:Sim,b:Bar,side:number,pullTilt:number):[HandPose[],HandPose[]] {
-  const {poses,awayHigh,approachHigh}=removalFrame(s,b,side,PUSH_STROKE,undefined,pullTilt);
+function extractionLegs(s:Sim,b:Bar,side:number,pullTilt:number,pushTilt=Math.PI/2):[HandPose[],HandPose[]] {
+  const {poses,awayHigh,approachHigh}=removalFrame(s,b,side,PUSH_STROKE,undefined,pullTilt,pushTilt);
   return [[awayHigh,poses.away,poses.contact,poses.pushed],[approachHigh,poses.approach,poses.pinch,poses.pulled]];
 }
 /** Walk a leg and check every hand pose on it is reachable with the arm outside the standing tower. */
@@ -943,22 +949,27 @@ export function* planRemoval(s:Sim,only?:number):Generator<void,void,void> {
   const tower=s.bars.filter(b=>b.inTower);
   // A person's choice is not a strict ranking: jitter it so any reasonable bar can come next.
   yield;
-  const ranked=strategicCandidates(s);
-  yield;
+  const roof=Math.max(0,...tower.map(b=>b.p[1]+BAR.H/2)),routes:{index:number;side:number;tilt:number;pushTilt:number}[]=[];
   // Alternate between the tower's two axes more often than not: bars of the other axis than the
   // last one pulled move up the order.
   const lastAxis=s.lastLayer===undefined?-1:s.lastLayer%2,sameAxis=(i:number)=>(s.bars[i]?.layer??0)%2===lastAxis?AXIS_PENALTY:0;
-  const pool=only!==undefined?[only]:ranked.map((index,rank)=>({index,key:rank+s.random()*CHOICE_SPREAD+sameAxis(index)})).sort((a,b)=>a.key-b.key).map(item=>item.index);
-  const roof=Math.max(0,...tower.map(b=>b.p[1]+BAR.H/2)),routes:{index:number;side:number;tilt:number}[]=[];
-  for(const i of pool){
-    const b=s.bars[i];if(!b)continue;
-    // Either end may be pushed; try them in random order, and the squarest pull that works.
-    route:for(const side of s.random()<.5?[1,-1]:[-1,1]){
-      const push=extractionLegs(s,b,side,Math.PI/2)[0];
-      if(!(yield* clearLeg(s,push,roof)))continue;
-      for(const tilt of PULL_TILTS)if(yield* clearLeg(s,extractionLegs(s,b,side,tilt)[1],roof)){routes.push({index:i,side,tilt});break route;}
+  // The proper bars first; if the arm can take none of them, any bar below the top row.
+  for(const worn of [false,true]){
+    const ranked=only!==undefined?[only]:strategicCandidates(s,worn);
+    yield;
+    const pool=ranked.map((index,rank)=>({index,key:rank+s.random()*CHOICE_SPREAD+sameAxis(index)})).sort((a,b)=>a.key-b.key).map(item=>item.index);
+    for(const i of pool){
+      const b=s.bars[i];if(!b)continue;
+      // Either end may be pushed; try them in random order, and the squarest pull that works.
+      route:for(const side of s.random()<.5?[1,-1]:[-1,1]){
+        let pushTilt:number|undefined;
+        for(const tilt of PUSH_TILTS)if(yield* clearLeg(s,extractionLegs(s,b,side,Math.PI/2,tilt)[0],roof)){pushTilt=tilt;break;}
+        if(pushTilt===undefined)continue;
+        for(const tilt of PULL_TILTS)if(yield* clearLeg(s,extractionLegs(s,b,side,tilt)[1],roof)){routes.push({index:i,side,tilt,pushTilt});break route;}
+      }
+      if(routes.length>=6)break;
     }
-    if(routes.length>=6)break;
+    if(routes.length||only!==undefined)break;
   }
   if(!routes.length){if(only===undefined&&s.blocked>=PATIENCE){s.phase='rest';s.phaseT=0;}return;}
   const eligible=routes.map(route=>route.index);
@@ -984,7 +995,7 @@ export function* planRemoval(s:Sim,only?:number):Generator<void,void,void> {
   const b=s.bars[i];if(!b)return;
   s.active=i;s.phaseT=0;s.removalHistory.push(i);rememberSource(s,b);s.blocked=0;
   const route=routes.find(item=>item.index===i);
-  s.mode='push';s.side=route?.side??1;s.pullTilt=route?.tilt??Math.PI/2;s.lastLayer=b.layer;
+  s.mode='push';s.side=route?.side??1;s.pullTilt=route?.tilt??Math.PI/2;s.pushTilt=route?.pushTilt??Math.PI/2;s.lastLayer=b.layer;
 }
 /** Ranks a bar loses for lying along the same axis as the last one pulled. */
 const AXIS_PENALTY=5;
@@ -1007,7 +1018,7 @@ function stepRemove(s:Sim) {
   }
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
   // Plan from the bar as it stood when chosen: once let go it has no layer or slot.
-  const frame=(pushed?:number)=>removalFrame(s,{...b,p:source.p,layer:source.layer??b.layer,slot:source.slot??b.slot,...(source.q?{q:source.q}:{})},s.side,pushed,source.after,s.pullTilt);
+  const frame=(pushed?:number)=>removalFrame(s,{...b,p:source.p,layer:source.layer??b.layer,slot:source.slot??b.slot,...(source.q?{q:source.q}:{})},s.side,pushed,source.after,s.pullTilt,s.pushTilt);
   // Once the finger is back, measure how far the bar really moved: contacts spring back a little.
   if((source.stage??0)>=SEG_PUSHED&&source.pushed===undefined){
     const d=frame().a;source.pushed=(b.p[0]-source.p[0])*d[0]+(b.p[2]-source.p[2])*d[2];

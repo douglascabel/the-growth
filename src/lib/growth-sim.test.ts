@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import { barFoot, settingDown, armInTower,TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
+import { removalPoses, barFoot, settingDown, armInTower,TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
@@ -379,6 +379,21 @@ describe('reach-limited sculpture',()=>{
    }
    expect(turns).toBeGreaterThanOrEqual(4);
  },60000);
+ it('pushes with the fingertip on the same spot whatever the tilt of the hand',()=>{
+   const pose=(tilt:number)=>removalPoses([1.1,.5,0],[1,0,0],[0,0,1],undefined,undefined,undefined,tilt).contact;
+   const tip=(tilt:number)=>{const {p,t}=pose(tilt),d=fingertipDepth(GRIPPER_CLOSED_HALF_GAP);return [p[0]+t[0]*Math.sin(tilt)*d,p[1]-Math.cos(tilt)*d,p[2]+t[2]*Math.sin(tilt)*d];};
+   for(const tilt of [75,60,45,30])tip(tilt*Math.PI/180).forEach((v,i)=>expect(v).toBeCloseTo(tip(Math.PI/2)[i]!,9));
+ });
+ it('goes on with a worn tower whose near bars are all gone, instead of starting a new one',()=>{
+   // As real falls leave it: whole rows only at the foot, then two bars a row and one at the top.
+   const s=createSim(()=>.4);s.phase='remove';s.placed=MAX_BARS;let n=0;
+   for(let layer=0;layer<25;layer++)for(const slot of layer<5?[0,1,2]:layer<23?[1,2]:[1]){
+     const q=placement(layer*3+slot),b=s.bars[n++]!;b.p=[q.x,layer*(BAR.H*.99+.0003)+BAR.H/2,q.z];b.yaw=q.yaw;b.q={x:0,y:Math.sin(q.yaw/2),z:0,w:Math.cos(q.yaw/2)};b.layer=layer;b.slot=slot;b.inTower=true;
+   }
+   s.bars.slice(n).forEach((b,i)=>{b.p=[-6+(i%10)*.2,.0206,-6+Math.floor(i/10)*.2];});
+   for(let i=0;i<30*60&&s.active<0&&s.phase==='remove';i++)stepSim(s,1/60);
+   expect(s.phase).toBe('remove');expect(s.active).toBeGreaterThanOrEqual(0);expect(s.bars[s.active]!.layer).toBeLessThan(24);
+ },30000);
  it('keeps deconstructing what still stands after a partial fall',()=>{
    const s=built();
    // The top ten stories slid off; everything below is still square on its slot.
