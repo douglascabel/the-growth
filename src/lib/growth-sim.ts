@@ -344,7 +344,9 @@ function alongPath(path:JointPath,u:number):Joints {
   for(let k=1;k<=n;k++)sum=lerpJoints(sum,at(u-w+2*w*k/n),1/(k+1));
   return sum;
 }
-type Capsule=[link:'A2'|'A3'|'A4'|'A5'|'A6',from:Vec,to:Vec,radius:number];
+/** The machine's moving parts, each named after the axis that turns it, on its fixed base. */
+export type Link='Base'|'A1'|'A2'|'A3'|'A4'|'A5'|'A6';
+type Capsule=[link:Link,from:Vec,to:Vec,radius:number];
 /**
  * The arm's real outline, measured on the KUKA model at rest in the solver frame. The upper arm
  * runs 20 cm beside the arm's centre line and the wrist motors stick out behind the elbow, so
@@ -360,12 +362,20 @@ const ARM:Capsule[]=[
 /** World position of a point on a link, given at rest. */
 function linkPoint(link:Capsule[0],p:Vec,q:Joints,rig:RigProfile):Vec {
   const W=rig.wrist;let v=p;
+  if(link==='Base')return [ROBOT_BASE.x+v[0]*ROBOT_SCALE,ROBOT_BASE.y+v[1]*ROBOT_SCALE,ROBOT_BASE.z+v[2]*ROBOT_SCALE];
+  if(link==='A1')return linkPoint('Base',plus(ry(minus(v,rig.yaw),q.yaw),rig.yaw),q,rig);
+  if(link==='A6')v=plus(rz(minus(v,W),-q.roll),W);
   if(link==='A5'||link==='A6')v=plus(rx(minus(v,W),q.wrist),W);
   if(link!=='A2'&&link!=='A3')v=plus(rz(minus(v,W),-q.forearm),W);
   if(link!=='A2')v=plus(rx(minus(v,rig.elbow),q.elbow),rig.elbow);
   v=plus(rx(minus(v,rig.shoulder),q.shoulder),rig.shoulder);
   v=plus(ry(minus(v,rig.yaw),q.yaw),rig.yaw);
   return [ROBOT_BASE.x+v[0]*ROBOT_SCALE,ROBOT_BASE.y+v[1]*ROBOT_SCALE,ROBOT_BASE.z+v[2]*ROBOT_SCALE];
+}
+/** Where a link's rest frame has gone, for shapes given at rest. */
+export function linkPose(link:Link,q:Joints,rig:RigProfile=RIG):{p:Vec;q:Quat} {
+  const p=linkPoint(link,[0,0,0],q,rig),axis=(v:Vec)=>scale(minus(linkPoint(link,v,q,rig),p),1/ROBOT_SCALE);
+  return {p,q:qFromAxes(axis([1,0,0]),axis([0,1,0]),axis([0,0,1]))};
 }
 /** Top of the standing tower, leaving out the bar in hand. */
 const towerTop=(s:Sim)=>s.bars.reduce((top,b,i)=>b.inTower&&i!==s.active?Math.max(top,b.p[1]+BAR.H/2):top,0);

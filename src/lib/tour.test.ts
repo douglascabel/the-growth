@@ -1,7 +1,9 @@
+import RAPIER from "@dimforge/rapier3d-compat";
 import { describe, expect, it } from "vitest";
 import moments from "@/assets/tour-moments.json";
 import { createDynamics } from "./growth-physics";
-import { barAxes, createSim, stepSim } from "./growth-sim";
+import { BAR_CONTACT, barAxes, createSim, linkPose, stepSim, type Link } from "./growth-sim";
+import shape from "./robot-shape.json";
 import { playMoment, takeMoment, type Moment } from "./tour-moments";
 import { MOMENTS, SHOTS, TOUR_LENGTH, blackAt, cameraAt, shotAt, shotStart } from "./tour-timeline";
 
@@ -103,5 +105,24 @@ describe("the cinematic tour", () => {
       expect(seen.phases.has("collapse")).toBe(true);
       expect(s.bars.filter((b, i) => start.bars[i]![1]! - b.p[1] > .08).length).toBeGreaterThan(30);
     }
+  }, 60000);
+  it("lets the falling gold strike the robot, never pass through it", async () => {
+    const s = createSim(() => .4), shot = SHOTS.find(x => x.moment === "fall")!; s.physics = await createDynamics();
+    playMoment(s, BAKED["fall"]!);
+    // The machine's outline in a world of its own, to measure against.
+    const world = new RAPIER.World({ x: 0, y: 0, z: 0 }), bar = world.createCollider(RAPIER.ColliderDesc.cuboid(BAR_CONTACT.L / 2, BAR_CONTACT.H / 2, BAR_CONTACT.W / 2));
+    const machine = (Object.keys(shape) as Link[]).flatMap(link => shape[link].map(points => ({ link, piece: world.createCollider(RAPIER.ColliderDesc.convexHull(new Float32Array(points.map(v => v / 1000)))!) })));
+    let deepest = 0, touched = 0;
+    for (let i = 0; i < shot.duration * 60; i++) {
+      stepSim(s, 1 / 60, 1); if (i % 3) continue;
+      for (const { link, piece } of machine) { const { p, q } = linkPose(link, s.joints!, s.rig); piece.setTranslation({ x: p[0], y: p[1], z: p[2] }); piece.setRotation(q); }
+      s.bars.forEach((b, k) => {
+        if (k === s.active) return;
+        bar.setTranslation({ x: b.p[0], y: b.p[1], z: b.p[2] }); bar.setRotation(b.q!);
+        for (const { piece } of machine) { const gap = bar.contactCollider(piece, .003)?.distance; if (gap !== undefined) { touched++; deepest = Math.max(deepest, -gap); } }
+      });
+    }
+    world.free();
+    expect(touched).toBeGreaterThan(0); expect(deepest).toBeLessThan(.012);
   }, 60000);
 });

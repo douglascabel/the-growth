@@ -45,7 +45,7 @@ The mouse pointer is hidden, and quality does not adapt while it plays: record o
 |---|---|
 | Robot | KUKA KR 16 R2010 with a lever gripper, at 1:1 scale, driven by six-axis inverse kinematics |
 | Gold bars | 96 bars of 155 × 62 × 41 mm and 12 kg each |
-| Physics | [Rapier](https://rapier.rs), a rigid-body engine: stacking, pushes, falls and collapse are simulated, not animated |
+| Physics | [Rapier](https://rapier.rs), a rigid-body engine: stacking, pushes, falls and collapse are simulated, not animated, and falling gold strikes the robot |
 | Setting | A 14 m gallery hall with arched steel windows on a modelled Paris street |
 | Rendering | [three.js](https://threejs.org) through [React Three Fiber](https://r3f.docs.pmnd.rs), with quality that adapts to the device |
 | Application | React 19, TanStack Start, Tailwind CSS, Vite, TypeScript |

@@ -15,9 +15,9 @@ export const Route = createFileRoute("/")({
   ssr: false,
   head: () => ({
     meta: [
-      { title: "The Growth — Filipe Vilas-Boas & Douglas Cabel" },
+      { title: "The Growth" },
       { name: "description", content: ABOUT },
-      { property: "og:title", content: "The Growth — robotic sculpture" },
+      { property: "og:title", content: "The Growth" },
       { property: "og:description", content: ABOUT },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
