@@ -19,6 +19,9 @@
  */
 
 @theme inline {
+  /* White text laid over the picture: a tight edge for contrast, a wide soft one for depth. */
+  --text-shadow-overlay: 0 1px 2px oklch(0 0 0 / 0.55), 0 0 12px oklch(0 0 0 / 0.45);
+  --text-shadow-overlay-title: 0 1px 2px oklch(0 0 0 / 0.45), 0 4px 18px oklch(0 0 0 / 0.5), 0 0 40px oklch(0 0 0 / 0.3);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -27,7 +30,6 @@
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
   --color-background: var(--background);
-  --color-gold: var(--gold);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
@@ -63,8 +65,6 @@
 }
 
 :root {
-  /* The gold bars' alloy colour (#e0ab38), lifted slightly so it reads as polished metal on screen. */
-  --gold: oklch(0.8 0.137 83);
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.129 0.042 264.695);
@@ -145,3 +145,9 @@
     color: var(--color-foreground);
   }
 }
+
+/* The cinematic tour (?tour=1): the page is a film set, so no pointer, and no hovering by accident. */
+[data-tour] body * { pointer-events: none; }
+[data-tour="running"], [data-tour="running"] * { cursor: none !important; }
+[data-tour="running"] [data-tour-prompt] { opacity: 0; }
+[data-tour-clean] [data-overlay] { display: none; }

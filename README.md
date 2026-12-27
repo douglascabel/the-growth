@@ -25,6 +25,20 @@ The cycle never repeats exactly:
 3. **Undo.** It pushes a bar out of the tower with a fingertip, pulls it from the other side and lets it drop.
 4. **Collapse.** The tower gives way, and the robot starts again from the bars where they fell.
 
+### Filming it
+
+Add `?tour=1` to the address for a cinematic tour of about a minute, made to be recorded from the screen: eight shots edited back to back, from the first bars to the fall and the next beginning, in a loop. Inside a phase it cuts straight; from one phase to the next it fades through black. The robot and the physics run live in every shot.
+
+| Address | What it does |
+|---|---|
+| `?tour=1` | Holds the opening picture until a click or the space bar, so the recording can be started first |
+| `?tour=1&autostart=1` | Starts by itself after 3 seconds |
+| `?tour=1&clean=1` | The picture alone: no title, buttons, clicks or prompt |
+| `?tour=1&at=31` | Starts 31 seconds in, to work on one shot |
+| `?tour=1&shot=x,y,z,tx,ty,tz` | Holds the camera at one point, looking at another |
+
+The mouse pointer is hidden, and quality does not adapt while it plays: record on a machine that runs the page smoothly. Shots, lengths and clicks are at the top of `src/lib/tour-timeline.ts`.
+
 ## How it works
 
 | | |
@@ -46,10 +60,11 @@ The cycle never repeats exactly:
 | `src/lib/robot-kinematics.ts` | The arm's joints and dimensions |
 | `src/components/GrowthScene.tsx` | The 3D scene, its light and its camera |
 | `src/components/GalleryRoom.tsx`, `ParisStreet.tsx` | The hall and the street outside |
+| `src/components/TourCamera.tsx`, `src/lib/tour-timeline.ts` | The cinematic tour: its player and its shots |
 | `src/components/TitleCard.tsx` | The title and the text about the work |
 | `src/assets` | Models and textures the site loads |
 | `public/models` | The original models, which the site does not load |
-| `scripts` | Tools that prepare models and textures from the originals |
+| `scripts` | Tools that prepare models, textures and the tour's moments |
 
 [AGENTS.md](AGENTS.md) records the design decisions in detail.
 

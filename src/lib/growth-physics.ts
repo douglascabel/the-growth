@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, type Dynamics, type Sim } from './growth-sim';
+import { BAR, BAR_CONTACT, BAR_FRICTION, BAR_MASS, BAR_RESTITUTION, BAR_TOP, CONCRETE_FRICTION, CONCRETE_RESTITUTION, PUSH_STROKE, SLIDE_FRICTION, settingDown, type Dynamics, type Sim } from './growth-sim';
 const PROBE_ITERATIONS=24;
 /** Rubber sheath against gold. */
 const CABLE_FRICTION=.7;
@@ -179,13 +179,15 @@ export async function createDynamics():Promise<Dynamics> {
     // While pushing, the fingers touch only the pushed bar. Deconstruction otherwise reaches the
     // tower only through the held bar; in construction the open hand may nudge loose bars, but closing
     // jaws or a hand without room would crush them, so those meet nothing.
+    // Setting a turned bar down, the open fingers carry it until they are drawn from under it.
     robot.forEach((body,index)=>body.collider(0).setCollisionGroups(
-      s.pushing?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'||s.closed||s.handClear===false?group(ROBOT,0):group(ROBOT,LOOSE)));
+      s.pushing||settingDown(s)?(index>=4?group(ROBOT,SELECTED):group(ROBOT,0)):s.phase==='remove'||s.closed||s.handClear===false?group(ROBOT,0):group(ROBOT,LOOSE)));
     const robotStarts=robot.map(body=>({p:body.translation(),q:body.rotation()}));
     // Fixed substeps keep stacking and contact independent of render frame rate. While a bar is
     // falling or tumbling fast, refine them: a heavy bar landing on another at 1/120 s drives it
-    // millimetres into the concrete, and it pops back out as a strange bounce.
-    const steps=Math.max(1,Math.ceil(dt*(top>IMPACT_BAR?480:top>FAST_BAR?240:120)));world.timestep=dt/steps;
+    // millimetres into the concrete, and it pops back out as a strange bounce. A bar tipping
+    // off the hand lands on an edge that moves faster than its centre, so that is finest from the start.
+    const steps=Math.max(1,Math.ceil(dt*(top>IMPACT_BAR||settingDown(s)?480:top>FAST_BAR?240:120)));world.timestep=dt/steps;
     const held=bodies.get(s.active),bar=s.bars[s.active],start=held?.translation(),startQ=held?.rotation();
     for(let i=0;i<steps;i++){
       const u=(i+1)/steps;

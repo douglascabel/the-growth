@@ -719,12 +719,23 @@ function placeActive(s:Sim,p:Placement,done:()=>void) {
   if(seg>=SEG_RELEASE)release(s,b,p,pose.centre,pose.barYaw);
   if(finished){finishActive(s);done();}
 }
-/** Release heights tried for a turned bar, lowest first: its centre this far above the floor. */
-const TURN_DROP=[.1,.13,.16,.2,.25];
 /**
- * Lift a bar, turn it in the air and let it go just above clear floor, so it lands on the face
- * wanted: `H` stamped face up, `W` on its side (an upside-down bar, which is then turned again).
- * The hand turns about the bar's length so it stays beside the bar, never under it.
+ * Lean of the hand below level as it sets a turned bar down, best first. Onto its base (H) a bar
+ * tips safely from a steep lean. Onto its flank (W) the hand stays level: its fingers reach past
+ * the middle of the bar there, and from any lean it would roll on over them, upside down again.
+ */
+const SET_LEAN={H:[.75,.65,.55,.45,.35,.2,0],W:[0]};
+/** The bar's low edge is brought this close to the floor before the jaws open, and no part of the hand comes nearer than the next. */
+const SET_GAP=.003,HAND_GAP=.006;
+/** Extra heights tried where the arm cannot come that low. */
+const SET_RAISE=[0,.03,.06,.1,.15];
+/** How far the open hand draws back to let the bar slide off its lower finger. */
+const SET_BACK=.1;
+/**
+ * Lift a bar, turn it in the air and set it down on clear floor on the face wanted: `H` stamped
+ * face up, `W` on its side (an upside-down bar, which is then turned again). The hand stays beside
+ * the bar and leans, so the bar's far edge comes down to the slab. The jaws open, the bar settles
+ * on the lower finger, and as the hand draws back it slides off and tips over its own edge.
  */
 function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
   const b=s.bars[s.active],source=s.source;if(!b||!source)return;
@@ -745,16 +756,38 @@ function turnActive(s:Sim,g:GripPlan,target:'H'|'W') {
     source.turn=plan;if(fewest>0)s.handClear=false;
   }
   const lift=clampHeight(g.tool,s.rig,g.tool[1]+.32),held={carry:true,closed:true},hand={yaw:plan.yaw,tilt:plan.tilt,roll:plan.roll};
+  const back=plus(plan.tool,scale(toolAxes(plan.yaw,plan.tilt,plan.roll).t,-SET_BACK)),SEG_SET=10;
   const {seg,u,done}=animate(s,chainYaws([
     ...pickKeys(s,source,g,levelYaw,lift),
     {p:up(plan.tool,.25),...hand,pace:TRAVEL,...held,ptp:true},
-    {p:plan.tool,...hand,pace:APPROACH,...held},
-    {p:plan.tool,...hand,pace:DWELL},                               // let go: it drops onto the face wanted
-    {p:up(plan.tool,.2),...hand,pace:APPROACH},
+    {p:up(plan.tool,NEAR),...hand,pace:APPROACH,...held},
+    {p:plan.tool,...hand,pace:CAREFUL,...held},
+    {p:plan.tool,...hand,pace:DWELL},                               // SEG_SET: jaws open
+    {p:back,...hand,pace:CAREFUL},                                  // the bar slides off the lower finger
+    {p:up(back,.2),...hand,pace:APPROACH},
   ]),s.phaseT,source.times??=[]);
   s.gripGap=g.gap;
   if(s.carry)hold(s,b,canonical,seg>SEG_LIFT?1:seg===SEG_LIFT?u:0);
+  // Let go: from here the fingers are solid to this bar (`settingDown`) and the hand keeps true pace.
+  if(seg>=SEG_SET)s.released=true;
   if(done){b.rights=(b.rights??0)+1;finishActive(s);}
+}
+/** A bar turned over has just been let go: it rests on, and slides off, the hand's lower finger. */
+export const settingDown=(s:Sim):boolean=>s.phase==='build'&&s.active>=0&&s.released&&!!s.source?.turn;
+/** Lowest corner of the tapered bar, relative to its centre, turned by `q`. */
+export function barFoot(q:Quat):number {
+  let low=0;for(const y of [1,-1])for(const x of [1,-1])for(const z of [1,-1]){
+    const {L,W}=y>0?BAR_TOP:BAR;low=Math.min(low,qRot(q,[x*L/2,y*BAR.H/2,z*W/2])[1]);
+  }
+  return low;
+}
+/** Lowest point of the hand, open or closed, relative to its tool point. */
+function handFoot(t:Vec,j:Vec):number {
+  let low=0;
+  for(const gap of [GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP])
+    low=Math.min(low,t[1]*fingertipDepth(gap)-Math.abs(j[1])*(gap+GRIPPER_FINGER_RADIUS)-GRIPPER_FINGER_RADIUS);
+  for(const d of [.12,.18,.25,.33])low=Math.min(low,-t[1]*d-.05);
+  return low;
 }
 /** Slope of the tapered bar's long flanks from square. */
 const FLANK=Math.atan2((BAR.W-BAR_TOP.W)/2,BAR.H);
@@ -763,21 +796,25 @@ type TurnPlan={tool:Vec;yaw:number;tilt:number;roll:number};
 function turnPlan(s:Sim,spot:Vec,canonical:{p:Vec;q:Quat},refYaw:number,target:'H'|'W'):TurnPlan|undefined {
   const r=Math.hypot(spot[0]-ROBOT_BASE.x,spot[2]-ROBOT_BASE.z)||1,radial:Vec=[(spot[0]-ROBOT_BASE.x)/r,0,(spot[2]-ROBOT_BASE.z)/r];
   const lateral:Vec=[-radial[2],0,radial[0]],upv:Vec=[0,1,0];
-  for(const drop of TURN_DROP){
+  for(const raise of SET_RAISE)for(const lean of SET_LEAN[target]){
     let best:TurnPlan|undefined,score=-Infinity;
     for(const d of [radial,scale(radial,-1),lateral,scale(lateral,-1)])for(const w of target==='W'?[1,-1]:[1]){
       // Bar axes in the world: length along d; stamped face up (H) or on its side (W up or down).
       const X=d,flat=cross(scale(upv,w),X);
-      // On its side it is let go with its slanted flank level: square, its wider base edge would
-      // touch first and roll it back onto its face.
-      const Y=target==='H'?upv:plus(scale(flat,Math.cos(FLANK)),scale(upv,-Math.sin(FLANK))),Z=cross(X,Y),barQ=qFromAxes(X,Y,Z);
+      // On its side it lands on its slanted flank, so it is that flank which is level at no lean.
+      const Y0=target==='H'?upv:plus(scale(flat,Math.cos(FLANK)),scale(upv,-Math.sin(FLANK))),Z0=cross(X,Y0);
+      // Lean the hand down, and the bar in it, about the bar's length.
+      const level=qRot(qMul(qFromAxes(X,Y0,Z0),qConj(canonical.q)),[0,-1,0]),a0=cross(X,level)[1]>0?-lean:lean;
+      const spin=(v:Vec):Vec=>plus(scale(v,Math.cos(a0)),scale(cross(X,v),Math.sin(a0)));
+      const Y=spin(Y0),barQ=qFromAxes(X,Y,spin(Z0));
       const T=qMul(barQ,qConj(canonical.q)),t=qRot(T,[0,-1,0]),j=qRot(T,[1,0,0]);
       const a=toolAngles(t,j,refYaw);
       // The jaws are symmetric but the bar is not: keep the turn that leaves the wanted face down.
       let T2=toolQuat(a.yaw,a.tilt,a.roll);
       if(dot(qRot(qMul(T2,canonical.q),[0,1,0]),Y)<.9){a.roll+=Math.PI;T2=toolQuat(a.yaw,a.tilt,a.roll);}
-      const half=target==='H'?BAR.H/2:BAR.W/2,tool=minus([spot[0],drop+half,spot[2]],qRot(T2,canonical.p));
-      if(!canReachPose(tool,a.yaw,a.tilt,s.rig))continue;
+      const centre=qRot(T2,canonical.p),height=raise+Math.max(SET_GAP-barFoot(barQ)-centre[1],HAND_GAP-handFoot(t,j));
+      const tool:Vec=[spot[0]-centre[0],height,spot[2]-centre[2]];
+      if(!canReachPose(tool,a.yaw,a.tilt,s.rig)||!canReachPose(plus(tool,scale(t,-SET_BACK)),a.yaw,a.tilt,s.rig))continue;
       const bend=Math.abs(solveIK(tool,a.yaw,s.rig,a.tilt,undefined,a.roll).wrist);
       if(bend<MIN_BEND)continue;
       const sc=-Math.abs(bend-1.4);
@@ -898,8 +935,9 @@ export type RemovalScore={index:number;stable:boolean;motion:number};
 /**
  * Choose the next extraction a little at a time: the route checks and Rapier probes are
  * a generator the robot advances within a per-frame budget, so choosing never stalls a frame.
+ * `only` leaves it no choice of bar, and no doubts: a misjudged move, for filming (`scripts/bake-tour-moments.ts`).
  */
-function* planRemoval(s:Sim):Generator<void,void,void> {
+export function* planRemoval(s:Sim,only?:number):Generator<void,void,void> {
   // Deconstruction: push a bar's end from the side with one fingertip, cross over the
   // tower, grip the end that now protrudes, pull it straight out and let it fall.
   const tower=s.bars.filter(b=>b.inTower);
@@ -910,7 +948,7 @@ function* planRemoval(s:Sim):Generator<void,void,void> {
   // Alternate between the tower's two axes more often than not: bars of the other axis than the
   // last one pulled move up the order.
   const lastAxis=s.lastLayer===undefined?-1:s.lastLayer%2,sameAxis=(i:number)=>(s.bars[i]?.layer??0)%2===lastAxis?AXIS_PENALTY:0;
-  const pool=ranked.map((index,rank)=>({index,key:rank+s.random()*CHOICE_SPREAD+sameAxis(index)})).sort((a,b)=>a.key-b.key).map(item=>item.index);
+  const pool=only!==undefined?[only]:ranked.map((index,rank)=>({index,key:rank+s.random()*CHOICE_SPREAD+sameAxis(index)})).sort((a,b)=>a.key-b.key).map(item=>item.index);
   const roof=Math.max(0,...tower.map(b=>b.p[1]+BAR.H/2)),routes:{index:number;side:number;tilt:number}[]=[];
   for(const i of pool){
     const b=s.bars[i];if(!b)continue;
@@ -922,11 +960,12 @@ function* planRemoval(s:Sim):Generator<void,void,void> {
     }
     if(routes.length>=6)break;
   }
-  if(!routes.length){if(s.blocked>=PATIENCE){s.phase='rest';s.phaseT=0;}return;}
+  if(!routes.length){if(only===undefined&&s.blocked>=PATIENCE){s.phase='rest';s.phaseT=0;}return;}
   const eligible=routes.map(route=>route.index);
   let i:number|undefined;
   const probe=s.physics?.probe;
-  if(probe){
+  if(only!==undefined)i=routes[0]?.index;
+  else if(probe){
     const scores:RemovalScore[]=[];
     for(const route of routes.slice(0,PROBES)){
       const run=probe(s,route.index,route.side);let step=run.next();

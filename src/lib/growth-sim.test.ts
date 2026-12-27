@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import * as THREE from 'three';
-import {armInTower,TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
+import { barFoot, settingDown, armInTower,TOWER_RADIUS,LAYER_CAP,BAR_MASS,ROBOT_PAYLOAD,qRot,exactToolAngles,isLoose,BAR,SLOT,MAX_BARS,LAYERS,TOWER,TOWER_HALF,ROBOT_BASE,ROBOT_SCALE,RIG,rigProfileFromBones,GRIPPER_OPEN_HALF_GAP,GRIPPER_CLOSED_HALF_GAP,GRIPPER_FINGER_HALF_WIDTH,GRIPPER_TOOL_OFFSET,PUSH_STROKE,NUDGE,toolAxes,END_GRIP_ALONG,createSim,stepSim,placement,eligibleBars,canReach,maxToolHeight,restartFromPile,strategicCandidates,supportMargin,REACH_CLEARANCE,jawPose,fingertipDepth,solveIK,settlePoses,barAxis,barAxes,toolAxes as axesOf,type WristPose} from './growth-sim';
 import {createDynamics} from './growth-physics';
 import {GRIPPER_FINGER_RADIUS,robotContacts,robotJoints} from './robot-kinematics';
 import {normalizeLingot} from './lingot-geometry';
@@ -353,6 +353,32 @@ describe('reach-limited sculpture',()=>{
    expect(s.placed).toBeGreaterThanOrEqual(8);expect(turn*180/Math.PI).toBeLessThan(6);expect(sunk).toBeGreaterThan(-.004);
    expect(s.bars.filter(b=>b.inTower).every(b=>barAxes(b).H[1]>.99)).toBe(true);
  },90000);
+ it('sets turned bars down edge first, on its finger, so they tip over instead of dropping flat',async()=>{
+   // Bars on their sides (even) and upside down (odd) round the robot, all to be turned over.
+   const s=createSim(()=>.37);s.bars.forEach((b,i)=>{
+     const n=i<6,a=.5+i*.22,r=i<3?1.05:1.32,y=i*1.3,f=n?[Math.PI/2,Math.PI][i%2]!:0,sx=Math.sin(f/2),cx=Math.cos(f/2),sy=Math.sin(y/2),cy=Math.cos(y/2);
+     b.p=n?[Math.cos(a)*r,.035,Math.sin(a)*r]:[-6+(i%10)*.2,.0206,-6+Math.floor(i/10)*.2];b.q={x:cy*sx,y:sy*cx,z:-sy*sx,w:cy*cx};b.yaw=y;});
+   s.physics=await createDynamics();
+   let was=false,turns=0;let watch:{i:number;side:boolean;top:number;y:number;t:number}|undefined;
+   for(let i=0;i<75*60;i++){
+     stepSim(s,1/60);const now=settingDown(s),b=s.bars[s.active];
+     if(now&&!was&&b){
+       const side=!!s.source?.grip?.side;turns++;watch={i:s.active,side,top:0,y:b.p[1],t:s.t};
+       // Its low edge all but touches the slab; an upside-down bar needs the level hand's own height.
+       expect(b.p[1]+barFoot(b.q!)).toBeLessThan(side?.01:.07);
+     }
+     was=now;
+     if(watch){
+       const x=s.bars[watch.i]!;watch.top=Math.max(watch.top,(watch.y-x.p[1])*60);watch.y=x.p[1];
+       if(s.t-watch.t>1.5){
+         const h=barAxes(x).H[1];
+         if(watch.side){expect(h).toBeGreaterThan(.99);expect(watch.top).toBeLessThan(.6);}else expect(Math.abs(h)).toBeLessThan(.3);
+         watch=undefined;
+       }
+     }
+   }
+   expect(turns).toBeGreaterThanOrEqual(4);
+ },60000);
  it('keeps deconstructing what still stands after a partial fall',()=>{
    const s=built();
    // The top ten stories slid off; everything below is still square on its slot.

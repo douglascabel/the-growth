@@ -4,7 +4,7 @@ import { DRACOLoader, DRACO_GLTF_CONFIG } from "three/examples/jsm/loaders/DRACO
 import { OrbitControls, PerformanceMonitor, Sky, useTexture } from "@react-three/drei";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { SMAAPreset, ToneMappingMode } from "postprocessing";
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GRIPPER_SCALE, GRIPPER_TOOL_OFFSET, RIG, ROBOT_BASE, ROBOT_MODEL_YAW, ROBOT_SCALE, createSim, jawPose, rigProfileFromBones, solveIK, stepSim, type RigProfile, type Vec, type WristPose } from "@/lib/growth-sim";
 import { addLingotUVs, lingotGeometry } from "@/lib/lingot-geometry";
@@ -16,8 +16,11 @@ import GalleryRoom, { HALL_EYE, STREET_EYE, streetView } from "./GalleryRoom";
 import ParisStreet from "./ParisStreet";
 import GoldStock from "./GoldStock";
 import SupplyCables from "./SupplyCables";
+import { TOUR, TOUR_AUTOSTART } from "@/lib/tour-mode";
 
 
+/** The cinematic tour, a separate download asked for only with ?tour=1. */
+const TourCamera = TOUR ? lazy(() => import("./TourCamera")) : null;
 const PLAN_BUDGET_MS = 4;
 // The stamped "1000g / FINE GOLD / 999.9" and logo are relief and cavity maps baked by
 // scripts/bake-gold-bar.mjs from the detailed gold-bar.glb.
@@ -253,7 +256,7 @@ function Bars({ sim, geometry, material }: { sim: ReturnType<typeof createSim>; 
   );
 }
 
-function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number }) {
+function Stepper({ sim, geometry, robot, speed, paused }: { sim: ReturnType<typeof createSim>; geometry: THREE.BufferGeometry; robot:THREE.Group|null; speed:number; paused:{ current:boolean } }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls);
   const gl = useThree((state) => state.gl);
@@ -276,7 +279,7 @@ function Stepper({ sim, geometry, robot, speed }: { sim: ReturnType<typeof creat
   }, [sim, robot, camera, controls, gl]);
   useFrame((_, d) => {
     // Playback speed runs the robot's clock faster; falling bars keep real-time gravity.
-    if (ready.current) stepSim(sim, d, speed);
+    if (ready.current && !paused.current) stepSim(sim, d, speed);
     if (ready.current && ++n.current === 3) document.querySelector("#growth")?.setAttribute("data-scene-ready", "1");
   }, -1);
   return null;
@@ -421,7 +424,7 @@ const paleSky = (sky: { material: THREE.ShaderMaterial } | null) => {
   sky.material.needsUpdate = true;
 };
 
-function World({ speed, effects, onReady }: { speed:number; effects:boolean; onReady: () => void }) {
+function World({ speed, onSpeed, effects, shown, onReady }: { speed:number; onSpeed: (speed:number) => void; effects:boolean; shown:boolean; onReady: () => void }) {
   const lingotGeometry = useLingotGeometry();
   const gold = useGoldMaterial();
   const obj = useOptionalRobot();
@@ -431,11 +434,12 @@ function World({ speed, effects, onReady }: { speed:number; effects:boolean; onR
     next.planBudget = PLAN_BUDGET_MS;
     return next;
   }, [obj]);
-  const [lit, setLit] = useState(false);
+  const [lit, setLit] = useState(false), [staged, setStaged] = useState(!TOUR);
+  const paused = useRef(TOUR);
   const street = useRef<THREE.Group>(null), movers = useRef<THREE.Group>(null), hall = useRef<THREE.Group>(null);
   const { camera, size } = useThree();
   useEffect(() => {
-    if (!(camera instanceof THREE.PerspectiveCamera)) return;
+    if (TOUR || !(camera instanceof THREE.PerspectiveCamera)) return;
     camera.fov = size.width < 600 ? 62 : 50;
     camera.updateProjectionMatrix();
   }, [camera, size.width]);
@@ -456,7 +460,7 @@ function World({ speed, effects, onReady }: { speed:number; effects:boolean; onR
       <fog attach="fog" args={["#cdd5dc", 45, 260]} />
       <Sky distance={4500} sunPosition={SUN.toArray()} turbidity={5.5} rayleigh={1.1} mieCoefficient={.004} mieDirectionalG={.82} ref={paleSky} />
       <DaylightChain street={street} hall={hall} movers={movers} size={START ? 512 : 256} onReady={() => setLit(true)} />
-      <Settled sim={sim} done={lit && obj !== undefined} onReady={onReady} />
+      <Settled sim={sim} done={lit && staged && obj !== undefined} onReady={onReady} />
       <ShadowPacer />
       <primitive object={sun} />
       <primitive object={sun.target} />
@@ -475,16 +479,17 @@ function World({ speed, effects, onReady }: { speed:number; effects:boolean; onR
           <Robot sim={sim} obj={obj ?? null} />
           <Bars sim={sim} geometry={lingotGeometry} material={gold} />
         </group>
-        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} />
+        <Stepper sim={sim} geometry={lingotGeometry} robot={obj ?? null} speed={speed} paused={paused} />
+        {TourCamera && obj !== undefined && <TourCamera sim={sim} shown={shown} paused={paused} onSpeed={onSpeed} onStaged={() => setStaged(true)} />}
       </Suspense>
 
-      <OrbitControls
+      {!TOUR && <OrbitControls
         makeDefault
         target={[0.8, 0.8, 0.25]} enableDamping dampingFactor={0.08}
         // Stay inside the hall: its walls are 7 m from the centre.
         minDistance={0.6} maxDistance={5.8} maxPolarAngle={Math.PI / 2 - 0.03}
         autoRotate autoRotateSpeed={0.35}
-      />
+      />}
       {/* Edges are smoothed twice: 4x multisampling on the geometry, then SMAA on what is left
           (glints and shadow lines) after tone mapping, where they are as bright as they will look. */}
       {effects ? (
@@ -510,12 +515,12 @@ const SPEEDS = [1, 2, 3, 4] as const;
 
 function SpeedControl({ speed, onChange }: { speed:number; onChange:(speed:number) => void }) {
   return (
-    <div role="radiogroup" aria-label="Playback speed"
-      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-gold/30 bg-neutral-950/75 p-1 text-xs shadow-sm backdrop-blur">
+    <div role="radiogroup" aria-label="Playback speed" data-overlay
+      className="absolute bottom-4 right-4 flex gap-1 rounded-full border border-white/15 bg-neutral-800/60 p-1 text-xs shadow-sm backdrop-blur">
       {SPEEDS.map((value) => (
-        <button key={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
+        <button key={value} data-speed={value} type="button" role="radio" aria-checked={speed === value} onClick={() => onChange(value)}
           className={`min-w-10 rounded-full px-3 py-1.5 font-medium tabular-nums transition-colors ${
-            speed === value ? "bg-gold text-neutral-950" : "text-gold/75 hover:text-gold"}`}>
+            speed === value ? "bg-white text-neutral-900" : "text-white/85 hover:text-white"}`}>
           {value}x
         </button>
       ))}
@@ -541,14 +546,19 @@ export default function GrowthScene({ onReady }: { onReady: () => void }) {
       >
         {/* Loading is slow on any machine, so speed is judged only once the scene is on show. Only
             sharpness adapts; ambient occlusion and bloom go as a last resort, and then for good. */}
-        {watching && <PerformanceMonitor
+        {watching && !TOUR && <PerformanceMonitor
           bounds={() => [40, 58]} flipflops={4}
           onDecline={() => { if (quality) setQuality(q => Math.max(0, q - 1) as Quality); else setEffects(false); }}
           onIncline={() => setQuality(q => Math.min(START, q + 1) as Quality)}
         />}
-        <World speed={speed} effects={effects} onReady={reveal} />
+        <World speed={speed} onSpeed={setSpeed} effects={effects} shown={watching} onReady={reveal} />
       </Canvas>
       <SpeedControl speed={speed} onChange={setSpeed} />
+      {TOUR && !TOUR_AUTOSTART && watching && (
+        <p data-overlay data-tour-prompt className="pointer-events-none absolute inset-x-0 bottom-[12vh] text-center text-sm tracking-wide text-white text-shadow-overlay transition-opacity duration-500">
+          Click or press space to start the tour
+        </p>
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useState } from "react";
 import Curtain from "@/components/Curtain";
 import { robotUrl } from "@/lib/scene-assets";
 import TitleCard from "@/components/TitleCard";
+import { TOUR } from "@/lib/tour-mode";
 
 const ABOUT = "The Growth is a sculptural installation in which a robot grasps gold bars to build a potentially infinite tower.";
 
@@ -43,9 +44,9 @@ function Index() {
       <Suspense fallback={null}><GrowthScene onReady={reveal} /></Suspense>
       <Curtain open={ready} />
       <TitleCard />
-      <p className="pointer-events-none absolute bottom-20 left-6 sm:bottom-5 text-xs text-gold [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]">
+      {!TOUR && <p className="pointer-events-none absolute bottom-20 left-6 sm:bottom-5 text-xs text-white text-shadow-overlay">
         Drag to orbit · scroll or pinch to zoom
-      </p>
+      </p>}
     </main>
   );
 }
