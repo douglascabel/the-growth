@@ -16,11 +16,12 @@ export default function TitleCard() {
     return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); };
   }, [open]);
   return (
-    <div ref={root} data-overlay className="absolute left-6 top-6 z-10 max-w-[calc(100vw-3rem)] text-white"
+    // The closed card keeps its size (most of a phone's screen), so the wrapper must let touches through to the scene.
+    <div ref={root} data-overlay className="pointer-events-none absolute left-6 top-6 z-10 max-w-[calc(100vw-3rem)] text-white"
       onPointerEnter={(event) => { if (event.pointerType === "mouse") setOpen(true); }}
       onPointerLeave={(event) => { if (event.pointerType === "mouse") setOpen(false); }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-      <h1 className="font-serif text-3xl tracking-tight text-shadow-overlay-title">
+      <h1 className="pointer-events-auto w-fit touch-manipulation font-serif text-3xl tracking-tight text-shadow-overlay-title">
         <button type="button" aria-expanded={open} aria-controls="about-the-growth"
           onClick={() => setOpen(true)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setOpen(true); }}
           className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-white/80">
@@ -29,8 +30,8 @@ export default function TitleCard() {
       </h1>
       {/* The padding bridges title and card, so the pointer can move from one to the other. */}
       <div id="about-the-growth" inert={!open}
-        className={`w-[30rem] max-w-full pt-3 transition duration-200 motion-reduce:transition-none ${open ? "opacity-100" : "pointer-events-none -translate-y-1 opacity-0"}`}>
-        <div className="max-h-[calc(100dvh-10rem)] overflow-y-auto rounded-lg border border-white/15 bg-neutral-800/70 p-5 text-sm leading-relaxed text-white/95 shadow-xl backdrop-blur-md">
+        className={`w-[30rem] max-w-full pt-3 transition duration-200 motion-reduce:transition-none ${open ? "pointer-events-auto opacity-100" : "pointer-events-none -translate-y-1 opacity-0"}`}>
+        <div className="max-h-[calc(100dvh-10rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-neutral-800/70 p-5 text-sm leading-relaxed text-white/95 shadow-xl backdrop-blur-md">
           <p>
             The Growth is a sculptural installation in which a robot grasps gold bars to build a potentially
             infinite tower. Like a modern-day Sisyphus, the mechanism reproduces a sculptural readymade on a

@@ -534,7 +534,7 @@ export default function GrowthScene({ onReady }: { onReady: () => void }) {
   const [effects, setEffects] = useState(START > 0), [watching, setWatching] = useState(false);
   const reveal = useCallback(() => { onReady(); setWatching(true); }, [onReady]);
   return (
-    <div id="growth" className="relative h-full w-full">
+    <div id="growth" className="relative h-full w-full touch-none select-none [-webkit-touch-callout:none]">
       <Canvas
         shadows="percentage"
         dpr={QUALITY.dpr[quality] ?? 1}

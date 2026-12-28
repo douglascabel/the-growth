@@ -45,7 +45,7 @@ function Index() {
       <Curtain open={ready} />
       <TitleCard />
       {!TOUR && <p className="pointer-events-none absolute bottom-20 left-6 sm:bottom-5 text-xs text-white text-shadow-overlay">
-        Drag to orbit · scroll or pinch to zoom
+        Drag to orbit · <span className="pointer-coarse:hidden">scroll or </span>pinch to zoom
       </p>}
     </main>
   );
